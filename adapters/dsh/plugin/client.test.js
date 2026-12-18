@@ -415,6 +415,19 @@ test('client: each board state reads as a sentence', async () => {
   assert.match(textOf(page.tree), /mcpMissing.*spawn ENOENT/)
 })
 
+test('client: dsh\'s own Computer Use is mentioned only when it is on', async () => {
+  for (const [patch, said] of [[{ dshCua: true }, true], [{ dshCua: false }, false], [{}, false]]) {
+    const { page } = await openPage({
+      'GET api/clawtouch/settings': settingsData(),
+      'GET api/clawtouch/models': MODELS,
+      'POST api/clawtouch/status': { ...STATUS, ...patch },
+    })
+    const text = textOf(page.tree)
+    assert.equal(/dshCuaOn.*dshCuaHint/.test(text), said, JSON.stringify(patch))
+    assert.match(text, /boardConnected/) // the rest of the card stays
+  }
+})
+
 // ── installing clawtouch-mcp from the page ─────────────────────────────
 
 const INSTALLER_SOURCE = readFileSync(join(HERE, 'lib', 'installer.js'), 'utf8')

@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
     const SETUP_API = 'api/clawtouch/setup'
     const INSTALL_API = 'api/clawtouch/install'
     /** This plugin's version, for the footer; a test keeps it equal to package.json's. */
-    const VERSION = '0.4.1'
+    const VERSION = '0.4.2'
     const ISSUES = 'https://github.com/tinqiao-oss/clawtouch-mcp/issues/new'
     /** Hit rates from the README's "Choosing the eye" (offline, 165 looks per model,
      *  dsh's image note simulated, 2026-11-14). Anything not here was not measured. */
@@ -85,7 +85,10 @@ window.__ModuleLoader__.load({
       boardMock: '模拟模式（mock）：没有板子，什么都不按。',
       boardNoServer: '要等 clawtouch-mcp 能运行，才查得了板子。',
       boardUnknown: '没查到。',
-      dryRunOn: '「只看不按」开着：现在不会按任何东西。',
+      dshCuaLabel: '自动电脑操作',
+      dshCuaOn: 'dsh 自带的这一套也开着，AI 可能改用它。它不经过板子，本插件的组合键拦截和「只看不按」都管不到它。',
+      dshCuaHint: '想让 AI 只用板子，就到 dsh「插件」页的「内置插件配置」里，把「自动电脑操作」关掉。',
+      dryRunOn: '「只看不按」开着：本插件现在不会按任何东西。',
       eyeTitle: '看图模型',
       eyeOptionFollow: '跟随当前对话的模型（默认）',
       eyeOptionMeasured: '{name} · {provider} · 实测命中 {pct}%',
@@ -208,7 +211,10 @@ window.__ModuleLoader__.load({
       boardMock: 'Mock mode: no board, nothing is pressed.',
       boardNoServer: 'The board can be checked once clawtouch-mcp runs.',
       boardUnknown: 'Could not check.',
-      dryRunOn: '"Look, don\'t press" is on: nothing will be pressed.',
+      dshCuaLabel: 'Computer use',
+      dshCuaOn: 'dsh\'s own is on as well, and the agent may use it instead. It bypasses the board, and neither this plugin\'s key guard nor "look, don\'t press" covers it.',
+      dshCuaHint: 'To keep the agent on the board, turn off "Computer use" in dsh, under Plugins → Built-in plugin settings.',
+      dryRunOn: '"Look, don\'t press" is on: this plugin will not press anything.',
       eyeTitle: 'Eye',
       eyeOptionFollow: 'The conversation\'s model (default)',
       eyeOptionMeasured: '{name} · {provider} · {pct}% hits measured',
@@ -475,6 +481,13 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Said only when dsh's own Computer Use is on (the default from dsh 0.3.0-rc.3). */
+    function dshCuaRow(on, t) {
+      if (on !== true) return null
+      return h(Row, { label: t('dshCuaLabel'), tone: 'warn' },
+        t('dshCuaOn'), h('span', { className: 'ct-hint' }, t('dshCuaHint')))
+    }
+
     /** What the eye and the device look like now. Checked on open and on request; never presses. */
     function StatusCard({ t, dryRun, generation, onStatus }) {
       const [state, setState] = useState({ phase: 'checking' })
@@ -518,7 +531,7 @@ window.__ModuleLoader__.load({
         state.phase === 'checking' ? h('p', { className: 'ct-note', role: 'status' }, t('checking')) : null,
         state.phase === 'error' ? h('p', { className: 'ct-note', role: 'status' }, t('checkFailed')) : null,
         data ? h('ul', { className: 'ct-rows' },
-          eyeRow(data.eye, t), mcpRow(data.mcp, t), boardRow(data.board, t)) : null,
+          eyeRow(data.eye, t), mcpRow(data.mcp, t), boardRow(data.board, t), dshCuaRow(data.dshCua, t)) : null,
         dryRun ? h('p', { className: 'ct-hint' }, t('dryRunOn')) : null)
     }
 

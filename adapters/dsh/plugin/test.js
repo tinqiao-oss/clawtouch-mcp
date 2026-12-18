@@ -2500,6 +2500,28 @@ await asyncTest('routes: two status requests at once make one check', async () =
   assert.deepEqual(mcp.calls, ['device.status'])
 })
 
+await asyncTest('routes: the status says whether dsh\'s own Computer Use is on, following its switch', async () => {
+  // As Cordis does it: the callback runs while the service is available, and
+  // the cleanups of the effects made in it run when it stops being so.
+  const waiting = []
+  const cleanups = []
+  const ctx = { inject: (names, cb) => { assert.deepEqual(names, ['cuaEnabled']); waiting.push(cb) } }
+  const flip = (on) => (on
+    ? waiting.forEach((cb) => cb({ effect: (fn) => cleanups.push(fn()) }))
+    : cleanups.splice(0).forEach((fn) => fn()))
+  const dshCua = routesMod.watchDshCua(ctx)
+  const route = routesMod.statusRoute({ editor: () => undefined, fiber: {}, config: {}, llm: () => undefined,
+    mcp: fakeMcp({ answers: { 'device.status': { mode: 'mock' } } }), command: 'c', activity: new ActivityGate(), dshCua })
+  const said = async () => (await (await route.fetch()).json()).dshCua
+  assert.equal(await said(), false) // a dsh without that service never calls back
+  flip(true)
+  assert.equal(await said(), true)
+  flip(false)
+  assert.equal(await said(), false)
+  flip(true)
+  assert.equal(await said(), true)
+})
+
 await asyncTest('routes: models are listed per provider, image routes only, a slow provider named', async () => {
   const llm = {
     listProviders: () => [{ id: 'bailian', name: 'Bailian' }, { id: 'slow', name: 'Slow' }, { id: 'deepseek', name: '' }],
@@ -2575,6 +2597,25 @@ await asyncTest('mcp client: once closed it starts nothing and sends nothing', a
   await assert.rejects(client.start(), /reloaded or shut down/)
   await assert.rejects(client.callTool('hid.click', {}), /reloaded or shut down/)
   assert.equal(spawned, 0)
+})
+
+await asyncTest('mcp client: the handshake carries this plugin\'s version', async () => {
+  // A real child process that answers with the clientInfo it was sent.
+  const server = `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      const { id, method, params } = JSON.parse(line)
+      if (id === undefined) return
+      const result = method === 'initialize' ? { serverInfo: params.clientInfo } : { tools: [] }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })`
+  const client = new McpStdioClient({ command: process.execPath, args: ['-e', server] })
+  try {
+    await client.start()
+    const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    assert.deepEqual(client.serverInfo, { name: 'dsh-clawtouch', version })
+  } finally {
+    await client.close()
+  }
 })
 
 // ── installing clawtouch-mcp (lib/installer.js) ───────────────────────

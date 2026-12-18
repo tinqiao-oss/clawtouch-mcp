@@ -26,8 +26,13 @@
  * Zero dependencies: node: builtins only.
  */
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 
 const PROTOCOL_VERSION = '2024-11-05'
+
+/** This plugin's own version, sent to clawtouch-mcp in the handshake. */
+const { version: PLUGIN_VERSION } = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 /** How long any single tool call may take before we give up on it. */
 const DEFAULT_CALL_TIMEOUT_MS = 30_000
@@ -156,7 +161,7 @@ export class McpStdioClient {
     const init = await this._request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'dsh-clawtouch', version: '0.0.0' },
+      clientInfo: { name: 'dsh-clawtouch', version: PLUGIN_VERSION },
     })
     // What the settings page shows as the clawtouch-mcp version — the one
     // way to tell a server too old for device.status from a broken one.

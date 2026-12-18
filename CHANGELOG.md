@@ -14,6 +14,30 @@ longer maintained, so the README no longer links to it. Typing text through
 the clipboard, which its `paste-text` skill described, is already covered by
 this server's tool descriptions and README.
 
+### dsh-clawtouch 0.4.2 — says when dsh's own Computer Use is on
+
+dsh 0.3 has a Computer Use of its own built in, and from 0.3.0-rc.3 it is on by
+default in dsh's web and desktop apps on Windows and macOS. With both on, the
+agent is offered `cua_run_code` (`tools.cua` in a PTC session) beside this
+plugin's `computer_*` tools and may pick dsh's, which bypasses the board, this
+plugin's key guard and its `dryRun`. The README only said "one or the other",
+about a feature that was then experimental and off.
+
+- The status card on the settings page has a line for it when dsh's switch is
+  on, saying where to turn it off. Like the rest of the card it is read when the
+  page opens and on "Check again". It needs the switch dsh has had since
+  0.3.0-rc.2; the optional plugin of earlier releases is not detected.
+- With "look, don't press" on, the card now says that *this plugin* presses
+  nothing, instead of that nothing is pressed.
+- The README, in both languages, says to turn it off on dsh 0.3.
+- The plugin gives clawtouch-mcp its real version in the MCP handshake, not
+  `0.0.0`.
+- The Chinese README's install command asks for clawtouch-mcp 0.6.1, as the
+  English one does.
+- Checked on dsh 0.3.0-rc.4 (Windows, a stand-in model, `mock` and `dryRun` on):
+  the seven tools, the eye, the key guard, PTC, the skill, saving settings and
+  the one-click install all work. Nothing else needed changing for dsh 0.3.
+
 ### dsh-clawtouch 0.4.1 — declares the dsh it needs
 
 `engines.dsh` is now `>=0.2.1-alpha.2`. Plugin markets read this field, and
