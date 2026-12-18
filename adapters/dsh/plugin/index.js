@@ -56,7 +56,7 @@ import {
 import { refusedCombo } from './lib/keyguard.js'
 import { DshEye } from './lib/eye.js'
 import { clickVerb, typeText, pressKey, scrollWheel } from './lib/actions.js'
-import { settingsRoute, statusRoute, modelsRoute, setupRoutes } from './lib/routes.js'
+import { settingsRoute, statusRoute, modelsRoute, setupRoutes, watchDshCua } from './lib/routes.js'
 import { Installer, detect, MCP_VERSION } from './lib/installer.js'
 import { ActivityGate } from './lib/activity.js'
 
@@ -152,6 +152,7 @@ function registerPageRoutes(ctx, { config, command, mcp, eye, activity, installe
   // `entry.id` is scoped by the tree that holds the row; the row's own id,
   // the one the patch names, is `options.id`.
   const rowId = fiber?.entry?.options?.id
+  const dshCua = watchDshCua(ctx)
   ctx.inject(['connection'], (inner) => {
     if (rowId !== undefined && rowId !== PAGE_ROW) return
     if (typeof inner.connection?.fetch?.register !== 'function') return
@@ -159,7 +160,7 @@ function registerPageRoutes(ctx, { config, command, mcp, eye, activity, installe
     const llm = () => eye.services?.llm
     for (const route of [
       settingsRoute({ editor, fiber, config, activity, installer }),
-      statusRoute({ editor, fiber, config, llm, mcp, command, activity, installer }),
+      statusRoute({ editor, fiber, config, llm, mcp, command, activity, installer, dshCua }),
       modelsRoute({ llm }),
       ...setupRoutes({ installer, detect: () => detect(), mcp, activity, required: MCP_VERSION }),
     ]) {

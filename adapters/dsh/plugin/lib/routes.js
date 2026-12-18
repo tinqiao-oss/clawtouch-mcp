@@ -246,6 +246,30 @@ function serverOf(mcp, command) {
 }
 
 /**
+ * Whether dsh's own Computer Use is switched on, as a function to ask later.
+ * From 0.3.0-rc.3 dsh has it on by default on Windows and macOS: the agent then
+ * has two ways to work the screen, and this plugin's key guard and dryRun cover
+ * only its own.
+ *
+ * `cuaEnabled` is the service dsh-cua provides for that switch. Injected, not
+ * read: `ctx.get('cuaEnabled')` answers true with the switch off as well,
+ * because only an inject runs the service's availability check (read in dsh
+ * 0.3.0-rc.4). A dsh without that service never calls back: "not on". That
+ * includes the optional plugin dsh 0.2 had for it, which provides no such service.
+ * @returns {() => boolean}
+ */
+export function watchDshCua(ctx) {
+  let on = false
+  ctx.inject(['cuaEnabled'], (inner) => {
+    inner.effect(() => {
+      on = true
+      return () => { on = false }
+    })
+  })
+  return () => on
+}
+
+/**
  * @param {object} deps
  * @param {() => object | undefined} deps.editor
  * @param {object} deps.fiber
@@ -254,8 +278,9 @@ function serverOf(mcp, command) {
  * @param {object} deps.mcp      the plugin's McpStdioClient
  * @param {string} deps.command  the executable it runs
  * @param {import('./activity.js').ActivityGate} deps.activity
+ * @param {() => boolean} [deps.dshCua]  whether dsh's own Computer Use is on (watchDshCua)
  */
-export function statusRoute({ editor, fiber, config, llm, mcp, command, activity, installer }) {
+export function statusRoute({ editor, fiber, config, llm, mcp, command, activity, installer, dshCua }) {
   // Two pages open, or a double click: one check, both answered with it.
   let inflight = null
   const check = async () => {
@@ -265,7 +290,7 @@ export function statusRoute({ editor, fiber, config, llm, mcp, command, activity
       ? Promise.resolve({ mcp: serverOf(mcp, command), board: { state: 'installing' } })
       : checkDevice(mcp, command, activity)
     const [eye, dev] = await Promise.all([checkEye(raw, llm()), device])
-    return { eye, ...dev }
+    return { eye, ...dev, dshCua: dshCua?.() === true }
   }
   return {
     path: STATUS_ROUTE,

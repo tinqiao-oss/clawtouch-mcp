@@ -60,7 +60,7 @@ pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'
 ## 安装
 
 ```bash
-pip install 'clawtouch-mcp[screenshot,window]>=0.5.1'
+pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'
 dsh plugin --profile <你的 profile> add dsh-clawtouch
 ```
 
@@ -107,8 +107,15 @@ node probe.js --windows --screen 7680x1440
 
 0.2.0 起眼睛走 dsh 自己的模型服务和附件服务, 需要 dsh 0.2.1-alpha.2 或更新: 更早的 0.2 版本没法告诉它模型能不能看图, 每次看屏幕都会失败。0.4.1 起把这条写进了 `engines.dsh`(`>=0.2.1-alpha.2`), 只有下限, dsh 出新版也不会拒装。2026-11-14 在 dsh 0.2.2-rc.1 上验证过: 工具走原生执行器和 PTC(模型在 `run_code`
 里调用 `tools.computer_*`, 拿到结构化结果)都能用, 组合键拦截对 PTC 程序里的调用
-同样生效。dsh 自己也带一个实验性的 Computer Use —— 一个 profile 里**两者只开一个**:
-本插件的组合键拦截只管得到它自己的工具。
+同样生效。2026-12-18 在 dsh 0.3.0-rc.4 上把这几项连同设置页、一键安装又验证了一遍
+(Windows, 假模型, 开着 `mock` 和 `dryRun`, 什么都没真按); 下文的真机端到端是在 0.2.2-rc.1 上做的。
+
+**用 dsh 0.3 请关掉它自带的「自动电脑操作」。** 这一项是 dsh 内置的, 从 0.3.0-rc.3 起在 Windows 和
+macOS 的网页端、桌面端默认开着。不关的话, AI 会同时拿到两套工具(`computer_*` 和 dsh 的
+`cua_run_code`, PTC 会话里是 `tools.cua`), 可能改用 dsh 那套: 那样输入不经过板子, 本插件的
+组合键拦截和 `dryRun` 都管不到它。开关在 **插件 → 内置插件配置 → 自动电脑操作**; 它开着时,
+本插件设置页的状态卡片会写出来。更早的 dsh 里它是要自己去开的实验性插件, 状态卡片认不出来;
+开过的话同理: 一个 profile 里**两者只开一个**。
 
 [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) 固件 1.2 加了绝对坐标
 指针: 在 Windows 上 `clawtouch-mcp` 会一步把光标放到主屏的目标像素上, 不再反复
@@ -123,6 +130,7 @@ node probe.js --windows --screen 7680x1440
 - **状态**:打开页面时查一次,也可以点「重新检查」,不按任何东西。显示现在用哪个模型看图
   (指定了模型的话,还会显示 dsh 说它能不能看图)、`clawtouch-mcp` 在不在运行和版本、板子
   回不回话、固件版本、移动有没有用上绝对坐标。查板子要 `clawtouch-mcp` 0.6.1 或更新。
+  从 dsh 0.3.0-rc.2 起, dsh 自带的「自动电脑操作」开着时也会在这里提醒(原因见上一节)。
 - **看图模型**:跟随当前对话的模型,或者 dsh 里任何声明了能看图的模型;实测过的模型旁边标了命中率。
 - **只看不按**(`dryRun`),以及「高级」里的截图最大宽度(`maxWidth`)和 `clawtouch-mcp`
   的路径(`command`)。

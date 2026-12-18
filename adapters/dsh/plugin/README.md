@@ -128,9 +128,20 @@ package says so in `engines.dsh` (`>=0.2.1-alpha.2`), with no upper bound, so
 a newer dsh does not refuse the install. Verified on dsh 0.2.2-rc.1 (2026-11-14): the tools work through
 the native executor and through PTC (`run_code` calling `tools.computer_*`,
 which get structured results), and the key guard also stops calls made from
-inside a PTC program. dsh also ships an experimental Computer Use of its own. Turn on
-one or the other in a profile, not both: this plugin's key guard only sees
-its own tools.
+inside a PTC program. On dsh 0.3.0-rc.4 (2026-12-18) the same was checked again,
+along with the settings page and the one-click install, on Windows with a
+stand-in model and nothing pressed (`mock` and `dryRun`); the real-board runs
+further down were on 0.2.2-rc.1.
+
+**On dsh 0.3, turn off dsh's own Computer Use.** It is built in, and from
+0.3.0-rc.3 on by default in dsh's web and desktop apps on Windows and macOS.
+Left on, the agent gets both sets of tools (`cua_run_code`, or `tools.cua` in a
+PTC session, beside `computer_*`) and may pick dsh's: that input does not go
+through the board, and neither this plugin's key guard nor its `dryRun` covers
+it. The switch is **Plugins → Built-in plugin settings → Computer use**; the
+status card on this plugin's settings page says when it is on. Before that it
+was an optional experimental plugin, which the status card does not detect; the
+same advice applies if you turned it on: one or the other in a profile, not both.
 
 Firmware 1.2 of [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)
 adds an absolute pointer, and on Windows `clawtouch-mcp` then puts the
@@ -225,7 +236,8 @@ In dsh, open **Plugins → dsh-clawtouch**. Below the description:
   nothing: which model looks at the screen (and, for a configured route,
   whether dsh says it accepts images), whether `clawtouch-mcp` runs and which
   version, whether the board answers, its firmware, and whether moves use the
-  absolute pointer. The board check needs `clawtouch-mcp` 0.6.1 or later.
+  absolute pointer. The board check needs `clawtouch-mcp` 0.6.1 or later. From
+  dsh 0.3.0-rc.2 it also says when dsh's own Computer Use is on (see above).
 - **The eye**: the conversation's model, or any route in dsh that declares
   image input, with the measured hit rate beside the models we measured.
 - **Look, don't press** (`dryRun`), and under **Advanced** the capture width
