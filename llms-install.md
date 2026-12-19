@@ -84,9 +84,9 @@ optionally clamp coordinates to one monitor:
 ## Step 3 — Verify
 
 After Cline reloads its MCP servers, the `clawtouch` server should connect and
-expose **16 tools**: 14 always-on `hid.*` input tools + 2 read-only `device.*`
+expose **17 tools**: 14 always-on `hid.*` input tools + 3 read-only `device.*`
 tools. Passing `--allow-screenshot` adds two more — `hid.screenshot` and
-`screen.windows` — for 18. On startup the server logs
+`screen.windows` — for 19. On startup the server logs
 `14 HID tools + 3 device tools + 0 screen tools registered` to stderr. Call `device.info` to see the active connection — in `--mock` it reports
 the mock backend.
 

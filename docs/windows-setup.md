@@ -236,10 +236,10 @@ servers?"* — click **Trust / Approve**.
 In a new Claude chat, type `/mcp` (slash command). You should see:
 
 ```
-clawtouch    connected   18 tools
+clawtouch    connected   19 tools
 ```
 
-(16 tools if you didn't pass `--allow-screenshot`; that flag adds both
+(17 tools if you didn't pass `--allow-screenshot`; that flag adds both
 `hid.screenshot` and `screen.windows`, which are opt-in by default.)
 
 ### Step 4 — confirm hardware

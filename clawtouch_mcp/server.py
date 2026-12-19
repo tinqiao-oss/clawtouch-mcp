@@ -343,7 +343,7 @@ class ServerConfig:
     # library-validation Python hosts that reject Pillow's _imaging.so.
     screenshot_backend: str = "auto"
     # release-on-idle: 若 idle_close_after 秒内无 tools/call → close 串口
-    # (替换为 UnavailableBridge), 让其他进程 (如 ClawTouch desktop) 拿到
+    # (替换为 UnavailableBridge), 让其他进程 (如另一个 MCP 客户端) 拿到
     # 同一块板. 下次 tools/call 通过 UnavailableBridge._try_promote 自动
     # 重连. 0 = 关闭此功能, 长占串口 (旧行为).
     idle_close_after: float = 30.0
@@ -462,7 +462,7 @@ class HidUnavailableError(RuntimeError):
 
     Bubbles up through ``dispatch()`` to a JSON-RPC error visible to the
     AI client, which can then ask the user to free up the board (e.g.
-    close ClawTouch desktop).
+    close another MCP client that is using it).
     """
 
 
@@ -518,7 +518,7 @@ class UnavailableBridge:
                 # UnavailableBridge (so it no-op'd at the isinstance check).
                 # Without this, a single tool call right after a lazy reconnect
                 # followed by permanent silence would hold the COM port forever,
-                # defeating HID coexistence with the ClawTouch desktop.
+                # so no other program could ever get the board.
                 self._server._ensure_idle_watch_started()
                 logger.info(
                     "HID became available — promoted to real bridge on %s", port,
@@ -558,7 +558,7 @@ class UnavailableBridge:
         return (
             f"HID hardware is unavailable: tried port(s) {self._tried_ports}, "
             f"all busy or absent. Most likely another program is using the "
-            f"Pico board exclusively (e.g. ClawTouch desktop client, Arduino "
+            f"Pico board exclusively (e.g. another MCP client, Arduino "
             f"IDE, serial monitor). Please close any program that might be "
             f"using the same hardware, then retry this tool call."
         )
@@ -912,7 +912,7 @@ class ClawTouchMcpServer:
             "all %d candidate port(s) failed (last error: %s); using "
             "UnavailableBridge — every tool call will lazy-retry and surface "
             "a clear error to the AI client so the user can be told to free "
-            "the hardware (e.g. close ClawTouch desktop)",
+            "the hardware (e.g. close another MCP client using it)",
             len(candidates), last_err,
         )
         self.bridge = UnavailableBridge(self, candidates, self.config.baudrate)
@@ -931,7 +931,7 @@ class ClawTouchMcpServer:
 
     # ── Release-on-idle ──
     # 30s 无 tools/call → close 串口 + 替换 self.bridge 为 UnavailableBridge,
-    # 让其他进程 (如 ClawTouch desktop) 拿到同一块板. 下次 tools/call 由
+    # 让其他进程 (如另一个 MCP 客户端) 拿到同一块板. 下次 tools/call 由
     # UnavailableBridge._try_promote 自动 lazy reconnect 回 SerialHidBridge.
     # Lazy 启动: 第一次 tools/call 时才启动 idle watch (没人用就不计时).
 

@@ -202,7 +202,7 @@ the MCP server on save — open Settings → MCP and you'll see `clawtouch`
 appear within a second or two.
 
 **Verify:** Cursor's Settings → MCP page shows a green dot next to
-`clawtouch` and lists 16 tools (18 with `--allow-screenshot`).
+`clawtouch` and lists 17 tools (19 with `--allow-screenshot`).
 
 **Note:** Cursor's agent mode will happily call `hid.click` on whatever
 coordinate it thinks is right — including outside the Cursor window.
@@ -229,7 +229,7 @@ openclaw mcp add clawtouch \
 ```
 
 Restart OpenClaw (or `openclaw mcp reload`) — `openclaw mcp list` shows
-`clawtouch (connected, 16 tools)`.
+`clawtouch (connected, 17 tools)`.
 
 Official MCP docs: <https://docs.openclaw.ai/cli/mcp>
 
@@ -291,7 +291,7 @@ truth:
 **OpenAI Codex CLI:** reads MCP from `~/.codex/config.toml`:
 
 ```toml
-[mcp.servers.clawtouch]
+[mcp_servers.clawtouch]
 command = "clawtouch-mcp"
 args = ["--port", "COM7", "--screen", "1920x1080"]
 ```
