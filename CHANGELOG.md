@@ -14,6 +14,17 @@ longer maintained, so the README no longer links to it. Typing text through
 the clipboard, which its `paste-text` skill described, is already covered by
 this server's tool descriptions and README.
 
+### Docs — tool counts and the Codex config key
+
+- `llms-install.md`, `docs/windows-setup.md` and the Cursor and OpenClaw
+  sections of `INTEGRATIONS.md` still gave the tool counts from before
+  `device.status`; they now say 17 by default and 19 with
+  `--allow-screenshot`.
+- The Codex CLI example used `[mcp.servers.clawtouch]`, which Codex does not
+  read. The key is `[mcp_servers.clawtouch]`.
+- The "hardware is unavailable" message no longer names the discontinued
+  ClawTouch desktop client as a likely holder of the board.
+
 ### dsh-clawtouch 0.4.2 — says when dsh's own Computer Use is on
 
 dsh 0.3 has a Computer Use of its own built in, and from 0.3.0-rc.3 it is on by
