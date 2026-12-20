@@ -27,8 +27,9 @@ computer_click({ target: "那个蓝色的发送按钮" })
 插上的键鼠,走的是和任何外设完全相同的驱动通路。
 
 硬件是树莓派官方 **Pico 2** (约 ¥55) + 开源固件
-[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)。按那个仓库的说明把固件拖进
-BOOTSEL 盘即可。
+[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)。照那个仓库的
+[烧录指南](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.zh-CN.md)
+刷好就能用。ESP32-S3 也能用,但要在配置里填 `port`:自动识别只认树莓派的板子。
 
 > **能不能不用硬件?** 目前不能:插件的每一次点击和按键都经这块板子发出,
 > 没有它就只能看、按不了任何东西。不过「看得准不准」可以先验:配置里开

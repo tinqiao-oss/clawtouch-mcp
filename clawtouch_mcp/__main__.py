@@ -17,7 +17,10 @@ def main() -> int:
         prog="clawtouch-mcp",
         description="MCP stdio server exposing HID tools backed by a Pico 2 board.",
     )
-    parser.add_argument("--port", help="Serial port, e.g. COM7 or /dev/ttyACM0. Auto-detect if omitted.")
+    parser.add_argument("--port", help="Serial port, e.g. COM7 or /dev/ttyACM0. If "
+                                       "omitted, or if it cannot be opened, a "
+                                       "Raspberry Pi board is looked for; an ESP32-S3 "
+                                       "/ S2 is never found that way and needs this.")
     parser.add_argument("--baudrate", type=int, default=115200)
     parser.add_argument("--screen", metavar="WxH",
                         help="Clamp coordinates, e.g. 1920x1080. Use the "

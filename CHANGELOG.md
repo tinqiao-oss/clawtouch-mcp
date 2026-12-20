@@ -7,6 +7,15 @@ versions adhere to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Docs — ESP32-S3 / S2 boards need `--port`
+
+The clawtouch-hid firmware now runs on ESP32-S3 boards as well. They (and the
+S2) are not detected automatically: unrelated devices share their USB vendor
+ID, and just opening the serial port of one can reset it. The "no board was
+found" message, the `--port` help and the READMEs say to name the port. The
+help also says what was always true: if that port cannot be opened, a detected
+Raspberry Pi board is used instead.
+
 ### Docs — `clawtouch-skills` retired
 
 The companion repo `clawtouch-skills` was archived on 2026-11-15 and is no

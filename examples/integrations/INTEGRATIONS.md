@@ -127,7 +127,8 @@ If the file doesn't exist, create it.
 
 Adjust `--port` to your hardware (`COM7` Windows /
 `/dev/cu.usbmodem...` macOS / `/dev/ttyACM0` Linux), or omit to
-auto-detect via USB VID 0x2E8A.
+auto-detect via USB VID 0x2E8A (Raspberry Pi boards; an ESP32-S3 / S2
+always needs `--port`).
 
 For `Claude Code` CLI three setup paths, pick whichever fits:
 

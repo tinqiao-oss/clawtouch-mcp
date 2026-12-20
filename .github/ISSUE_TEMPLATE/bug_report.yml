@@ -42,6 +42,7 @@ body:
       label: Hardware
       options:
         - Real Pico 2 board
+        - ESP32-S3 / S2 board
         - Real ClawTouch turnkey unit
         - --mock mode (no hardware)
     validations:

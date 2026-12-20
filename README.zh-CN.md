@@ -343,7 +343,8 @@ $ clawtouch-mcp --port COM7
    [clawtouch.cn](https://clawtouch.cn/open-source.html#get-hardware)。
 2. **任何刷了 [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) 的 RP2350 板** —
    开源固件 + v1.1 协议 (v1.0 baseline 冻结) 在独立公开仓里。买一块 Pico 2(树莓派官方 ¥55),
-   烧固件,就能用。
+   烧固件,就能用。[ESP32-S3](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.zh-CN.md#esp32-s3--s2-板子)
+   也行,但要用 `--port` 指定串口:自动识别只认树莓派的板子。
 
 线协议两种硬件完全一致,本 server 不区分。
 
