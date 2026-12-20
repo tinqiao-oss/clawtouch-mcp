@@ -27,18 +27,17 @@ After reloading or restarting, ask: *"List the MCP tools you have available."*
 You should see 17 tools by default (14 HID + 3 device), or 19 with
 `--allow-screenshot` (which adds `hid.screenshot` and `screen.windows`):
 
-- **v1.0 baseline (frozen)**: `hid.click`, `hid.move`, `hid.hover`,
-  `hid.type`, `hid.scroll`, `hid.key`, `hid.release_all`, `device.list`,
-  `device.info`
-- **v1.1 additions (2026-05-28)**: `hid.mouse_button_down`,
-  `hid.mouse_button_up`, `hid.drag`, `hid.key_press`, `hid.key_release`,
-  `hid.hold_key` — drag and held-key primitives matching the Anthropic
-  Computer Use action set
-- **v0.4.0 addition**: `hid.batch` — run a pre-planned sequence of ≤10
+- **Mouse and keyboard**: `hid.click`, `hid.move`, `hid.hover`, `hid.type`,
+  `hid.scroll`, `hid.key`, `hid.release_all`
+- **Dragging and holding**: `hid.mouse_button_down`, `hid.mouse_button_up`,
+  `hid.drag`, `hid.key_press`, `hid.key_release`, `hid.hold_key` — matching
+  the Anthropic Computer Use action set
+- **Several at once**: `hid.batch` — run a pre-planned sequence of ≤10
   HID actions in one call (strict order; a transport convenience for
   known action lists, not a control-flow layer)
-- **v0.6.1 addition**: `device.status` — ask the board its firmware version
-  and whether moves use the absolute pointer; sends no HID report
+- **Board**: `device.list`, `device.info`, and `device.status`, which asks
+  the board its firmware version and whether moves use the absolute
+  pointer; none of them sends a HID report
 - **Opt-in**: `hid.screenshot` and `screen.windows` (only registered when
   `--allow-screenshot` is passed)
 
@@ -163,7 +162,7 @@ For `Claude Code` CLI three setup paths, pick whichever fits:
 See the [Claude Code MCP docs](https://docs.claude.com/claude-code/mcp).
 
 **Optional — enable screenshot tool:** add `--allow-screenshot` to
-args. Requires `pip install 'clawtouch-mcp[screenshot]'`. On macOS 14+
+args. Requires `pip install "clawtouch-mcp[screenshot]"`. On macOS 14+
 grant the Claude Desktop process **Screen Recording permission** in
 System Settings → Privacy & Security.
 
@@ -365,12 +364,13 @@ Most common cause: `clawtouch-mcp` not in PATH — use the absolute path
 returns a clear error and lazily retries the connection on the next call.
 Log line: *"no Pico device detected; using UnavailableBridge (will lazy-retry
 on every tool call). Pass --port COMx or --mock to override."* Pass `--port`
-to point at your device, or `--mock` for a hardware-free fake that just logs
-calls.
+to point at your device, or `--mock` for a hardware-free fake: calls succeed,
+nothing moves.
 
 **Coordinates clamped unexpectedly:** `--screen WxH` is doing its job.
-Either remove the flag (coordinates pass through unclamped) or raise
-the bounds to match your actual display.
+Raise the bounds to match your display, or the whole desktop if you have
+several. Removing the flag does not turn clamping off: the server then uses
+the size of the one display it detects.
 
 **Mouse moves to bogus coordinates:** set `--screen WxH` to your
 actual display so the agent can't move outside it. Keep

@@ -8,8 +8,8 @@ could let a misbehaving agent or a malicious tool call:
   screen, hit a coordinate the user never intended);
 - bypass the `--ops-per-sec` rate limit (flood the host with input);
 - send arbitrary HID reports via the open USB-CDC channel;
-- trigger arbitrary file writes if the screenshot tool's `region`
-  parameter were under-validated.
+- capture more of the screen than was asked for, or exhaust memory, if
+  the screenshot tool's `region` parameter were under-validated.
 
 We take these seriously. **Please report vulnerabilities privately
 first** so they can be patched before public disclosure.
@@ -42,9 +42,8 @@ We'll aim to acknowledge promptly and, for confirmed issues, ship a fix in a sub
   uses `hid.click` to do something the user didn't want, that's an
   agent / prompt issue, not an MCP-server bug — so it is out of scope
   for *this* vulnerability-reporting policy. It is, however, a real
-  deployment risk: see the **Safety** section in the
-  [README](README.md) for the risk disclosure and operator
-  mitigations.
+  deployment risk: see [Safety and acceptable use](docs/safety.md)
+  for the risk disclosure and operator mitigations.
 - **Physical security of the Pico hardware.** Anyone with physical
   access to the device can do anything its USB HID profile allows
   regardless of this server.

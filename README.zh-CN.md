@@ -2,12 +2,7 @@
 
 # clawtouch-mcp
 
-> **给 AI agent 装一双真实的手。**
-> 一个 MCP server, 把 [Claude Desktop](https://claude.ai/download) /
-> [Cline](https://github.com/cline/cline) / [Continue](https://github.com/continuedev/continue) /
-> [Cursor](https://www.cursor.com/) / [OpenClaw](https://github.com/openclaw/openclaw) /
-> [Hermes Agent](https://github.com/NousResearch/hermes-agent) 等任何 MCP 兼容客户端,
-> 变成能透过 USB HID 设备移动真实鼠标、按下真实按键的执行器。
+> **给 AI agent 装一双真实的手。** 一个 MCP server：让 Claude Desktop、Cursor、Cline、OpenClaw、Hermes Agent 等任何 MCP 客户端，通过 USB HID 设备移动真实的鼠标、按下真实的按键。
 
 [![PyPI version](https://img.shields.io/pypi/v/clawtouch-mcp.svg)](https://pypi.org/project/clawtouch-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/clawtouch-mcp.svg)](https://pypi.org/project/clawtouch-mcp/)
@@ -16,413 +11,100 @@
 [![clawtouch-mcp MCP server](https://glama.ai/mcp/servers/tinqiao-oss/clawtouch-mcp/badges/score.svg)](https://glama.ai/mcp/servers/tinqiao-oss/clawtouch-mcp)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/tinqiao-oss/clawtouch-mcp/master/docs/assets/hero.png" alt="clawtouch-mcp 数据流: AI agent 通过 MCP stdio JSON-RPC 调用 clawtouch-mcp, 后者通过 USB-CDC 发送带帧字节到 Raspberry Pi Pico 2 (跑 ClawTouch HID 固件), Pico 再输出标准 USB HID 报告到目标操作系统 (Windows / macOS / Linux)." width="900">
+  <img src="https://raw.githubusercontent.com/tinqiao-oss/clawtouch-mcp/master/docs/assets/hero.png" alt="clawtouch-mcp 数据流: AI agent 通过 MCP stdio JSON-RPC 调用 clawtouch-mcp, 后者通过 USB-CDC 发送带帧字节到 Raspberry Pi Pico 2 或 ESP32-S3 (跑 ClawTouch HID 固件), 板子再输出标准 USB HID 报告到目标操作系统 (Windows / macOS / Linux)." width="900">
 </p>
 
----
+`clawtouch-mcp` 跑在你要控制的那台电脑上，把鼠标和键盘动作做成 MCP 工具。每次调用经 USB 串口发给插在这台电脑上的一块小板子，再由板子以普通 USB 键鼠的身份发出去。
 
-## 这是什么?
+- **真实输入。** 系统看到的是物理键鼠，不是软件合成的事件，也不用装输入驱动。
+- **只在本机。** 不要账号，不要 API key，server 不发任何网络请求。
+- **只管动手。** 不带大模型，也不带 agent 循环。看屏幕、做决定的是你的 agent。
 
-一个独立的 Python 进程,通过 stdio 跟 **Model Context Protocol** (MCP) 客户端
-通信,把鼠标 / 键盘原语 —— `hid.click`、`hid.type`、`hid.scroll`、组合键、
-`hid.screenshot` —— 暴露给你已有的 AI agent。底层走 USB 串口跟一块 **ClawTouch
-HID 设备**(基于 Raspberry Pi Pico 2、运行 [开源 ClawTouch HID 固件](#硬件),或
-任意一台开箱即用的 ClawTouch 盒子)对话,把每一次工具调用翻译成真实的 USB HID
-报告。目标机看到的是一套**真实的物理键盘鼠标** —— 输入走的是和任何插上的外设
-完全相同的驱动通路,而不是软件注入的合成事件。
+适合自助终端（kiosk）和锁定的电脑、无障碍辅助、兼容性测试、测试台架。日常桌面软件用纯软件方案通常就够了。
 
-> 📦 MIT 协议。不依赖 ClawTouch 后端、不带 LLM、不带上层 agent 循环 ——
-> 纯粹的 HID 管道,让其他 agent 框架能直接对接真实硬件。
-
-> ⚠️ 这会给 agent 一双对某台机器**真实的键鼠操作能力** ——
-> 等同于一个人坐在键盘前。请先读 [安全](#安全)。
-
-## 为什么用硬件 HID?
-
-软件自动化(PyAutoGUI、OS 级输入 API、多模态"看屏点击"模型)是往会话里**注入
-合成**输入事件 —— 这要求目标机上有一个 agent 进程在跑,跟在同一用户会话、还得
-拿到焦点。USB HID 外设反过来:它发出的是**真实**的 HID 报告,走标准 OS HID 驱动
-栈,跟一块插上的键盘鼠标完全一样。OS 原生把 Pico 识别成 standard USB HID class
-设备,目标机在**输入这一侧不需要任何鼠标键盘驱动、也不需要 HID agent 进程**。这
-个差别就是本项目存在的全部理由 —— 下面每一节都建立在它之上。
-
-**板子操作的是它插着的那台机器。**它通过打字用的同一根 USB 线接收指令,所以
-`clawtouch-mcp` 也跑在那台机器上 —— 输入侧依然不需要驱动。agent 本身可以在别处;
-见 [部署模式](#部署模式)。
-
-**适合:**
-
-- **kiosk / 锁机环境** —— 不用安装或常驻任何输入驱动、输入 agent:板子就是一套
-  标准 USB 键鼠(`clawtouch-mcp` 本身跑在这台机器上)。
-- **无障碍辅助** —— 让用户用 agent 发 HID 指令操控自己的电脑,不用跟各应用的合成
-  输入兼容性死磕。
-- **兼容性测试** —— 验证你的软件对*外接* HID 输入的处理是否正确(跟注入的合成事件
-  可能有差异)。
-- **测试台架** —— 开发笔记本上的 agent 去驱动一台跑着 `clawtouch-mcp` 的测试机
-  (比如通过 SSH 启动它 —— 见部署模式)。
-
-**不适合:**
-
-- **批量账号注册 / 多账号运营** —— 单设备单宿主结构上就不适合;一台设备只对应一个
-  目标。要控 10 台机器你得买 10 个设备。
-- **针对特定应用的脚本化适配层**(选择器、固定流程脚本) —— 这些应该在上层
-  agent / RPA 框架做,本仓库只做底层 HID 原语。
-
-标准桌面应用(浏览器 / IDE / Office 套件)用软件方案已经够用 —— 硬件对它们只是多
-一个选项、不是必需。它不可替代的价值集中在上面这几类:输入必须以真实物理 HID 设备
-的形式到达,且目标机上不装输入驱动、不跑输入 agent。"不适合"那两类的合规边界另见
-[可接受用途](#可接受用途)。
+> ⚠️ 坐在键盘前的人能做什么，接进来的 agent 就能做什么。接之前先读[安全](#安全)。
 
 ## 快速上手
 
-> ⚠️ 动手前先读 [安全](#安全):接入的 agent 能像真人一样操作这台机器。
+1. **准备一块板子。** 给 Raspberry Pi Pico 2（¥55 左右）烧上开源的 [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) 固件（[烧录指南](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.zh-CN.md)），或者买[烧好固件的套件](https://clawtouch.cn/open-source.html#get-hardware)。ESP32-S3 也能用，但一定要加 `--port`。
 
-### 安装
+2. **安装**（Python 3.10 以上）。agent 不需要看屏幕的话，去掉 `[screenshot]`。
 
-```bash
-pip install clawtouch-mcp                     # 最小依赖 (只装串口)
-pip install 'clawtouch-mcp[screenshot]'       # + mss + Pillow (JPEG / Retina 缩放)
-pip install 'clawtouch-mcp[screenshot-min]'   # 只 mss, 无原生依赖; 库验证宿主可用
-```
+   ```bash
+   pip install "clawtouch-mcp[screenshot]"
+   ```
 
-**平台特定配置指南** (首次安装建议先看):
+3. **加到 MCP 客户端里。** 以 Claude Desktop 为例，编辑 `claude_desktop_config.json`：
 
-* **Windows** — [`docs/windows-setup.md`](docs/windows-setup.md): 双 COM 口
-  枚举、VS Code Claude 扩展 `.mcp.json` 配置、需整窗重启、显示缩放注意事项。
-* **macOS** — [`docs/macos-setup.md`](docs/macos-setup.md): 首次插 Pico 弹的
-  键盘助理对话框、双 USB-CDC 端口、Screen Recording 权限、拼音输入法标点坑。
+   ```json
+   {
+     "mcpServers": {
+       "clawtouch": {
+         "command": "clawtouch-mcp",
+         "args": ["--allow-screenshot"]
+       }
+     }
+   }
+   ```
 
-### 运行
+   `--allow-screenshot` 允许 agent 截这块屏，不加就不能截图。Claude Code、Cursor、OpenClaw、Hermes Agent、ChatGPT Desktop、Codex CLI、Cherry Studio 和 Trae 的现成配置见 [INTEGRATIONS.md](examples/integrations/INTEGRATIONS.md)。
 
-```bash
-# 1. 自动探测 HID 板, 并自动探测屏幕尺寸 (v0.2.3+)
-clawtouch-mcp
+4. **重启客户端，试一句：**「帮我截屏，找到搜索框，点一下并输入 hello world。」
 
-# 2. 显式指定端口 (Windows), 屏幕仍自动探测
-clawtouch-mcp --port COM7
+串口、权限、输入法这些问题，见 [Windows](docs/windows-setup.md) 和 [macOS](docs/macos-setup.md) 配置指南。
 
-# 3. 手动锁定屏幕尺寸 (例如多显示器时 clamp 到单块屏)
-clawtouch-mcp --screen 1920x1080
+| 参数 | 作用 |
+|---|---|
+| `--port COM7` | 指定串口。不传就自动找树莓派的板子 |
+| `--screen 1920x1080` | 把坐标限制在这个范围内，默认是主屏 |
+| `--allow-screenshot` | 开启 `hid.screenshot` 和 `screen.windows` |
+| `--mock` | 不需要板子：调用照常返回成功，键鼠不会动 |
 
-# 4. 没有硬件 — 全部操作只打印日志, 不实际执行 (开发/CI 模式)
-clawtouch-mcp --mock --log-level INFO
-```
+其余参数见 `clawtouch-mcp --help`。
 
-> v0.2.3+ 在启动时自动探测主显示器的物理像素尺寸, 让坐标 clamp 到真实
-> 屏幕、而不是硬编码的 `1920x1080`。从你的 MCP 客户端调 `device.info`
-> 可以看到探测到了什么 (`screen.source` 为 `"detected"` /
-> `"explicit"` / `"unset"`)。
+## 工具
 
-### 接入 Claude Desktop
+默认 17 个，加 `--allow-screenshot` 是 19 个：
 
-编辑 `~/Library/Application Support/Claude/claude_desktop_config.json`
-(macOS) 或 `%APPDATA%\Claude\claude_desktop_config.json` (Windows),
-加入:
+| 类别 | 工具 |
+|---|---|
+| 鼠标 | `hid.click` `hid.move` `hid.hover` `hid.drag` `hid.scroll` `hid.mouse_button_down` `hid.mouse_button_up` |
+| 键盘 | `hid.type` `hid.key` `hid.key_press` `hid.key_release` `hid.hold_key` |
+| 批量、急停 | `hid.batch` `hid.release_all` |
+| 板子 | `device.list` `device.info` `device.status` |
+| 屏幕（可选） | `hid.screenshot` `screen.windows` |
 
-```json
-{
-  "mcpServers": {
-    "clawtouch": {
-      "command": "clawtouch-mcp",
-      "args": ["--port", "COM7", "--screen", "1920x1080"]
-    }
-  }
-}
-```
+- 坐标是屏幕像素（Retina 屏的 Mac 上是点）。读不到光标位置时，比如在 Wayland 上，调用会报错，不会乱点。
+- `hid.type` 只能打 ASCII 字符。中文、emoji、弯引号请先放进剪贴板，再粘贴。
+- 板子操作的是它插着的那台电脑，所以 server 也跑在那里。agent 可以在[另一台机器](docs/usage.zh-CN.md#agent-在另一台机器上)上。
 
-重启 Claude Desktop,在 MCP server 列表里能看到 `clawtouch`,带 17 个可用
-工具 (14 个 HID + 3 个 device; 传 `--allow-screenshot` 再 +2)。试一下:
-
-> 帮我截屏,找到搜索框,点一下并输入 "hello world"。
-
-(`hid.screenshot` 工具默认关闭,需要加 `--allow-screenshot` 启用 — 隐私安全
-考虑。)
-
-### 其他 MCP 客户端
-
-7 家已验证客户端 (Claude Desktop / Code、Cursor、OpenClaw、
-Hermes Agent、ChatGPT Desktop / Codex CLI、Cherry Studio、Trae IDE)
-的可直接复制 config 在
-[`examples/integrations/INTEGRATIONS.md`](examples/integrations/INTEGRATIONS.md)。
-欢迎 PR 加新客户端。
-
-## 部署模式
-
-*agent 跟被控屏是不是同一台机?* `clawtouch-mcp` 负责**输入侧** (agent 工具调用 → HID 报告 → 真实输入),外加一个可选开启的 `hid.screenshot`,截的是它所在那台机器的屏。agent 拿屏幕做什么 (看屏、决定下一步) 不在本仓库范围内。
-
-**本机模式 (Local) —— 主流用法。** agent + `clawtouch-mcp` + Pico + 被控屏 都在**同一台 PC**。`hid.screenshot` 抓的就是这块屏,视觉闭环天然成立;Pico 走 standard USB HID,不需装任何驱动。适合:无障碍辅助 / 单机 RPA / 兼容性测试 / 本机内 kiosk 自助。
-
-**agent 在另一台机器上。** 板子通过它的 USB CDC 数据通道接收指令 —— 和它输出键鼠用的是同一根线 —— 所以它永远只操作它插着的那台机器,`clawtouch-mcp` 也跑在那里。agent 仍然可以在别处:让你的 MCP 客户端通过它支持的任意方式在被控机上启动 `clawtouch-mcp` (比如一条 SSH 命令),按键、打字和相对移动就跟本机一样能用。绝对坐标的点击和移动要读光标位置,`hid.screenshot` 要读屏幕,这两类需要服务端跑在那台机器已登录的桌面会话里,而普通 SSH 登录往往不是:Linux 上要为桌面的 X server 设好 `DISPLAY` (以及 `XAUTHORITY`);Windows 的 OpenSSH 会话不在交互式桌面里,要从桌面会话内启动服务端;macOS 授予屏幕录制权限后可用 (见 [macOS 配置](docs/macos-setup.md))。本固件做不到的是驱动一台什么都不运行的机器:那需要给板子另一条指令通道,不在本仓库范围内。
+每个工具的细节、移动和点击的原理、怎么自己写循环，见[使用详解](docs/usage.zh-CN.md)。
 
 ## 安全
 
-### 运行时安全限制
+接进来的 agent 能打开程序、执行命令、删除文件。提示词注入或模型出错，都可能让它做出你没要求的事；server 只负责把每次调用转给硬件，不判断该不该做。
 
-* 坐标会被 `--screen WxH` **clamp 截断**,防止 agent 把鼠标移到屏幕外
-* 单次输入文本**最多 4096 字符**
-* `hid.type` 仅适合 **ASCII / US 键盘布局文本**。控制字符(换行 / Tab 等)
-  默认会被**剥除**(免得 agent 的多行草稿被误提交)—— 换行请用
-  `hid.key("enter")`、Tab 请用 `hid.key("tab")`。含有 ASCII 以外字符(中文、
-  emoji、弯引号)的文本会**在打出任何字之前整段拒绝** —— 否则固件会在第一个这类
-  字符处停下, 文本只打了一半; 这类文本请放进剪贴板再粘贴。
-* 所有操作受 `--ops-per-sec` 速率限制(默认 20 次/秒)
-* `hid.screenshot` **默认禁用**,加 `--allow-screenshot` 才启用
-* `hid.release_all` 暴露给 agent 作为紧急停止手段
+- 最好用一台可以随时重装的单独机器，并使用权限最小的账户。
+- 别在上面保存密码，也别留着已登录的账号。
+- 无法撤销的操作，要有人把关。
+- 要彻底停下输入，最可靠的是拔掉板子。`hid.release_all` 会松开按住的键和鼠标按钮。
 
-### 接入本工具的 agent 能做什么
-
-> 接入自主 agent 前请先读本节。上面的运行时限制是防误点/防洪泛的护栏,
-> **不是**针对失控 agent 的安全边界。
-
-`clawtouch-mcp` 把你的 agent 的工具调用变成**真实的 USB HID 输入** —— 正是这一
-特性让那些正当用途成立(kiosk、无障碍辅助、兼容性测试、测试台架),它同时也带
-来一个对称的风险:
-
-**接入这里的自主 agent,实际上对宿主机的触及范围跟坐在键盘前的真人相当。**它
-可以打开任意程序、在终端里执行命令、安装或卸载软件、读取/移动/删除文件。由于输
-入以普通 HID 形式送达,确认弹窗本身并不能可靠地拦住它 —— 应把任何同意类弹窗都
-视为 agent 可能会去操作的对象。`clawtouch-mcp` **不会**检查意图或内容,它只是把
-每一次调用忠实转发给硬件。
-
-这一切可能**并非出于你的本意**,因为决定做什么的是 *agent*。常见触发因素:
-
-- **提示词注入 (prompt injection)。**agent 从屏幕、网页或图片里读到的不可信文本,
-  可能嵌有覆盖你指令的对抗性指示。
-- **模型出错。**模型误解了任务,在错误的窗口、文件或按钮上动作。
-- **过宽的自主权。**任务越开放、检查点越少,爆炸半径就越大。
-
-这是一种**非预期失效模式**,并非受支持的用法 —— 故意用 HID 输入去破坏某个系统
-的安全措施,属于下文**可接受用途**的范围之外。它也与 [`SECURITY.md`](SECURITY.md)
-里讲的软件漏洞是不同的关注点:那些都不覆盖 agent **违背你本意**行动这种情形。
-MIT 协议的「AS IS / 不提供任何担保」是免责条款,不是 informed-risk 披露;安全地
-运行一个自主 agent 的责任在你这位部署者身上。本节仅供参考,不修改、限缩或扩张
-MIT 协议,不构成任何担保或注意义务,亦不将责任转移给亭桥;MIT 的免责与责任限制
-条款继续完整适用。
-
-### 部署者缓解措施
-
-把驱动 HID 输入的 agent,当成你交给了一位能力强但尚不完全可信的操作员一双能动手
-的真手。建议:
-
-- **用可随时重置/重装的专用机器(或虚拟机 / 容器)** —— 不要用你的主力电脑。
-  Local mode 把 agent 和目标放在同一台 PC:方便,但爆炸半径最大;条件允许时优先
-  用单独的机器。
-- **以最小权限的 OS 账户运行**,绝不用 administrator / root —— agent 会继承该账户
-  能做的一切。
-- **把敏感数据和已登录账户挪出目标机** —— 不保存密码、不保留已认证会话、不把凭据
-  写进 prompt。
-- **在有现实后果或不可逆的动作前保留 human-in-the-loop**(安装/删除软件、发送消息、
-  金融交易、同意条款);不要让 agent 在开放式任务上无人值守长跑。
-- **隔离网络**(例如域名白名单),减少接触恶意或带注入内容的机会。
-- **把从屏幕或网页读到的一切都当作不可信输入**,并将其与敏感数据和动作隔离。
-- **随手备好急停。**`hid.release_all` 可从 agent 一侧释放所有按下的键和鼠标按钮;
-  物理拔掉 HID 设备的 USB 线是最可靠的急停,能彻底切断 agent 的输入通路。
-
-如果你是代表他人部署本工具(无障碍辅助、托管式 RPA),请将上述风险告知这些最终
-用户并取得其同意。
-
-## 工具清单
-
-共 19 个工具:**14 个常驻 `hid.*` 输入工具**,外加 **3 个不发输入的 `device.*`
-诊断工具**,再加 **2 个 opt-in 的屏幕工具** (`hid.screenshot` 与
-`screen.windows`,不传 `--allow-screenshot` 时默认关闭)。不传这个参数时启动日志那行是
-`14 HID tools + 3 device tools + 0 screen tools registered`;传了是
-`15 HID tools + 3 device tools + 1 screen tools`(`hid.screenshot` 按 `hid.` 前缀算进 HID)。
-
-| 工具 | 起始版本 | 用途 |
-|------|----------|------|
-| `hid.click` | v1.0 | 在 (x, y) 点击 |
-| `hid.move` | v1.0 | 把鼠标移到 (x, y) |
-| `hid.hover` | v1.0 | 移到 (x, y) 后悬停 |
-| `hid.type` | v1.0 | 输入 ASCII 文本(US 布局) |
-| `hid.scroll` | v1.0 | 滚轮上 / 下滚动 |
-| `hid.key` | v1.0 | 按下具名键或快捷键(`enter`、`ctrl+c` …) |
-| `hid.release_all` | v1.0 | 紧急停止 —— 释放所有按下的键和鼠标按钮 |
-| `hid.mouse_button_down` | v1.1 | 按下鼠标按钮但不松开(拖拽起点) |
-| `hid.mouse_button_up` | v1.1 | 松开按住的鼠标按钮(拖拽终点) |
-| `hid.drag` | v1.1 | 按住按钮从一点拖到另一点 |
-| `hid.key_press` | v1.1 | 按下某键 / 快捷键但不松开 |
-| `hid.key_release` | v1.1 | 松开按住的键(无参 = 全部释放) |
-| `hid.hold_key` | v1.1 | 按下 → 等待 → 松开 |
-| `hid.batch` | v0.4.0 | 一次调用按严格顺序跑 ≤10 个 HID 动作(预先排好的序列) |
-| `hid.screenshot` | v1.0 | 截某块屏或某个 `region` —— 默认 JPEG q80,传 `format='png'` 取无损。`max_width` 限制返回宽度;`markers` 叠加两枚标定标记,供视觉模型坐标换算(默认关闭,需 `--allow-screenshot`) |
-| `screen.windows` | v0.5.0 | 列出可见顶层窗口的标题与屏幕矩形,好把截图裁到单个窗口。**Windows 上**每个还带 `visible_fraction` —— 它有多少比例真的在最上层, 因为按被遮挡窗口的矩形截图, 截到的是遮挡它的那个窗口 —— 另有 `enabled` 与 `raise_point`。这三个字段在**测不到时直接不出现** (macOS, 或矩形小到无法采样): 字段缺失表示「没测」, 绝不表示「测了没问题」(默认关闭,需 `--allow-screenshot`;Windows + macOS) |
-| `device.list` | v1.0 | 列出候选 HID 板串口 |
-| `device.info` | v1.0 | 当前连接信息 |
-| `device.status` | v0.6.1 | 问板子自己是什么：固件版本、板子名称、移动有没有用上绝对坐标（没用上的话为什么）。串口关着会先打开；不发任何 HID 报告，不按也不动鼠标。「没有板子」「板子不回话」都作为结果返回，不当错误 |
-
-**坐标与行为。**click / move / hover **默认走绝对坐标**:server 先查询 OS 当前
-光标位置(Win32 / CoreGraphics / X11),算出到目标点的偏移,再向固件发出一个
-**相对位移** —— 所以 `{"x": 640, "y": 360}` 会落在那个屏幕像素上。Windows 上配
-clawtouch-hid 固件 1.2+ 时, 主屏上的目标会先用一个绝对坐标报告直接到位(实测约 30 ms,
-原来约 200 ms, 落点精确到像素); 点击前照样读回光标核对, 旧固件仍走相对位移,
-`--no-abs-pointer` 可关闭。传
-`relative=true` 则跳过 OS 查询、直接发原始像素位移。当 OS 光标读不到时
-(Wayland,或任何 OS 查询失败)调用返回**显式错误** —— 绝不会静默猜测、点到错
-误的位置。`hid.drag` 由 `mouse_button_down` → 滑动 `move` → `mouse_button_up`
-组合而成;`v1.1` 的按住类工具(`mouse_button_*`、`key_press` / `key_release`、
-`hold_key`)对位映射到 Computer-Use Anthropic(CUA)动作集。`hid.batch`
-一次调用按严格顺序跑一串(≤10)这类动作 —— 这是给**预先排好的动作序列**(例如
-solver 算出的若干固定坐标)用的传输便利,**不是**编排 / "动作 → 观察 → 决策"
-的控制流层;后者仍需分多次调用。连续 click 之间会自动垫一个小默认间隔
-(~50ms), 防 OS 把背靠背的点击合并/丢弃;可用每个 op 的 `delay_ms` 覆盖
-(设 0 关闭)。
-
-**工具选择。**server 内置选择引导,让 agent 只在该用的时候才去选物理 HID:
-`initialize` 响应里的 MCP `instructions` 字段,加上贴在每个 `hid.*` description
-顶部的 `HID_PREFIX`(即使客户端忽略 server 级字段,这条提示也仍然有效)。两者表达
-同一件事 —— 仅把 `hid.*` 当**兜底**:在没有任何文件 / 浏览器 / OS API 能完成任务
-时,或用户明确要求物理键鼠输入时,才选它。只读的 `device.*` 工具不带前缀。
-
-## 实际效果
-
-针对你的桥接设备启动 server,然后任意 MCP 客户端(Claude Desktop、
-Cline,或你自己的循环)都用最朴素的 MCP `tools/call` 经 stdio 通信。
-每一次调用都变成一帧真实的 USB-CDC 帧、送到真实硬件 —— 没有任何合成
-成分。
-
-```text
-$ clawtouch-mcp --port COM7
-[INFO] 连接 Pico 2 (COM7, serial: E660ABCD12345678)
-[INFO] 自动探测屏幕: 2560x1440 (Windows SM_CXSCREEN/SM_CYSCREEN)
-[INFO] 注册 14 个 HID 工具 + 3 个 device 工具 + 0 个 screen 工具, 监听 stdio
-
-# 客户端 → server : 先一次点击, 再输入一段字符串
-#                   (光标和按键是真的在动)
-→ tools/call  hid.click  {"x": 640, "y": 360}
-← result       "clicked at (640, 360)"
-
-→ tools/call  hid.type   {"text": "Hello from MCP"}
-← result       "typed 14 chars in 0.42s"
-```
-
-## 示例
-
-多数 agent 通过 MCP 客户端(Claude Desktop / Code、Cursor 等)接入 `clawtouch-mcp` —— 已验证客户端的可直接复制配置见 [`examples/integrations/INTEGRATIONS.md`](examples/integrations/INTEGRATIONS.md)。
-
-如果你不接 MCP 客户端、而是自己写 Computer Use 循环,[`examples/computer_use/`](examples/computer_use/) 有两份参考实现,把 agent 的动作路由到 ClawTouch HID:
-
-- [Claude Computer Use → HID](examples/computer_use/claude_demo.py) —— `client.beta.messages.stream` 配合 `computer_20251124` 工具
-- [OpenAI CUA → HID](examples/computer_use/openai_cua_demo.py) —— Responses API + `computer-use-preview`
-
-## 内容生成 —— 不在本仓库范围
-
-`clawtouch-mcp` 把硬件 HID 动作 (鼠标 / 键盘 / 滚轮 / 快捷键 /
-截图) 暴露为 MCP 工具。本 server **不**生成、合成、推荐或以任何
-方式产出文本、图片、音频、视频内容。调用方 LLM agent 才是内容
-生成方, 由其自行负责所产出内容以及符合其所在司法辖区的内容标识
-/ 内容审核义务 (例如《人工智能生成合成内容标识办法》2025-09-01
-施行)。
+完整的风险说明、内置限制和更多防护办法，见[安全与可接受用途](docs/safety.zh-CN.md)。
 
 ## 可接受用途
 
-本 server 为正当用途设计 —— 无障碍辅助、RPA、自动化测试、不允许安装
-输入驱动的 kiosk。本项目**不支持、不文档化、不协助**以下
-用例:
+为无障碍辅助、RPA、自动化测试和自助终端而做。不用于批量注册账号或多账号运营，不用于绕过平台的反作弊、反滥用和风控，也不用于操作你无权操作的账户。[完整声明](docs/safety.zh-CN.md#可接受用途)说明的是维护者支持的范围，没有给 MIT 协议附加限制。
 
-- 规避、绕过或干扰任何目标平台的反作弊、反滥用、限速、风控等
-  技术管理措施。
-- 操作用户自身不合法拥有或未获显式授权操作的账户。
-- 目标应用服务条款 (ToS) 在用户所在司法辖区禁止的活动。
-- 违反适用法律的活动 —— 包括但不限于《反不正当竞争法》§13
-  (互联网专条, 2025-06-27 修订通过, 2025-10-15 起施行) 所指
-  "以欺诈、胁迫、避开或者破坏技术管理措施等不正当手段获取、
-  使用其他经营者合法持有的数据" 等情形; 《个人信息保护法》;
-  《网络安全法》; 及其他司法辖区的等效法律。
+## 相关项目
 
-以上仅为本项目维护者的支持与文档范围声明, **并非**在 MIT 协议之
-外对源代码的使用、修改或再分发施加额外限制 —— 源代码本身的使用、
-修改和再分发仍完全受 MIT 协议规约。用户应**独立判断**自己具体用
-例是否符合适用法律和目标平台的 ToS。
+如果输入不必来自 USB 设备，[computer-use-mcp](https://github.com/domdomegg/computer-use-mcp)、[computer-control-mcp](https://github.com/AB498/computer-control-mcp) 这类纯软件 server 更省事。[mcp-serial-hid-kvm](https://github.com/sunasaji/mcp-serial-hid-kvm) 也走硬件，用的是 USB-HID 芯片加采集卡；CMU 的 [HIDAgent](https://arxiv.org/abs/2602.00492) 是思路相近的研究工具。本项目的固件和线协议也是开源的，在 [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)。
 
-## 硬件
+## 参与贡献与许可
 
-本 server 能跟两种硬件对话:
+欢迎提交 Bug 修复、客户端配置、文档、翻译，以及基于现有 HID 动作的新工具，见 [CONTRIBUTING.md](CONTRIBUTING.md)。Python + Node SDK（`clawtouch-bridge-sdk`）在规划中。
 
-1. **ClawTouch HID 设备** — 成品硬件,即插即用。购买方式见
-   [clawtouch.cn](https://clawtouch.cn/open-source.html#get-hardware)。
-2. **任何刷了 [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) 的 RP2350 板** —
-   开源固件 + v1.1 协议 (v1.0 baseline 冻结) 在独立公开仓里。买一块 Pico 2(树莓派官方 ¥55),
-   烧固件,就能用。[ESP32-S3](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.zh-CN.md#esp32-s3--s2-板子)
-   也行,但要用 `--port` 指定串口:自动识别只认树莓派的板子。
+MIT © 北京亭桥科技有限公司 — 见 [LICENSE](LICENSE) (英文版, 法定依据) 和 [LICENSE.zh-CN.md](LICENSE.zh-CN.md) (非官方中文翻译, 仅供参考)。
 
-线协议两种硬件完全一致,本 server 不区分。
+第三方依赖和许可见 [NOTICE](NOTICE). 商标 (ClawTouch、Tinqiao 等亭桥旗下商标, 及本仓库引用的第三方商标) 由 [TRADEMARKS.md](TRADEMARKS.md) 单独规约 —— MIT 协议**不**授予任何商标权利。
 
-## 常见问题
-
-**需要 ClawTouch 账号 / API key / 云服务吗?**
-不需要。本 server 只通过 USB 串口跟硬件通信,**没有任何网络请求**,数据
-不出本机。
-
-**没有 ClawTouch 硬件能用吗?**
-能。买一块 ¥55 的 Raspberry Pi Pico 2(树莓派官方价),烧开源
-[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) 固件,
-本 server 跟它通信的方式跟成品 ClawTouch 设备完全一样。
-
-**有 JavaScript / TypeScript 版本吗?**
-暂时没有。`clawtouch-bridge-sdk`(Python + Node 双语言)在规划中 —— 见
-[开源路线图](#开源路线图参与贡献与-license)。
-
-**`hid.screenshot` 报 `ImportError: dlopen(... _imaging ...) code signature
-... different Team IDs`?**
-你的宿主 Python 启用了 hardened runtime 的*库验证*(library validation),只允许
-加载与宿主同 Team ID 签名的原生扩展 —— 于是拦下了 Pillow 的 `_imaging`(一些
-捆绑 / 启动器 Python 会这样)。server 会**自动检测**并降级到无原生扩展的
-**`mss-png`** 后端,返回 PNG 截图并在 metadata 里附一句说明 —— 你无需做任何事。
-mss 本身是纯 Python(ctypes → CoreGraphics,平台框架,豁免),照常加载;只有
-Pillow 的编译扩展被挡。要强制走它,传 `--screenshot-backend mss-png` 或装精简的
-`pip install 'clawtouch-mcp[screenshot-min]'`(只 mss)。要继续用 Pillow(JPEG +
-更高质量缩放),从未启用库验证的 Python 跑 `clawtouch-mcp`,或给宿主 Python 加
-`com.apple.security.cs.disable-library-validation` entitlement。无论哪种,截图的
-`backend` 字段和 `scale_x`/`scale_y` 会告诉 agent 拿到的是什么 —— 永远把点击
-坐标除以 `scale_x`/`scale_y`。
-
-## 相关工作
-
-MCP / Computer-Use 生态里已经有几个让 LLM agent 控制桌面的项目, 大体分两类。**目标机本地跑的纯软件 MCP server** —— [`domdomegg/computer-use-mcp`](https://github.com/domdomegg/computer-use-mcp)、[`AB498/computer-control-mcp`](https://github.com/AB498/computer-control-mcp)、各种 [`mcp-pyautogui`](https://github.com/hathibelagal-dev/mcp-pyautogui) 实现, 以及字节的 [UI-TARS](https://github.com/bytedance/UI-TARS-desktop) —— 在进程内调 PyAutoGUI / 系统输入 API: 上手成本最低, 不需要硬件。**硬件桥接 server** 则改由一块独立的 USB 设备发出输入: [`sunasaji/mcp-serial-hid-kvm`](https://github.com/sunasaji/mcp-serial-hid-kvm) (CH9329 / CH9350L USB-HID ASIC + 采集卡) 是架构上最直接的同类项目, CMU 的 [**HIDAgent**](https://arxiv.org/abs/2602.00492) (Bigham, 2026-01; < $30 的 RP2040 + HDMI→USB + CH340 串口桥, 以 Python 库形式发布) 是最接近的学术同行。`clawtouch-mcp` 属于第二类, 搭配的是开源固件的 [`clawtouch-hid`](https://github.com/tinqiao-oss/clawtouch-hid) 栈 —— 所以线协议可扩展、固件可审计, 而不是固化功能的 ASIC。
-
-ClawTouch 的不可替代之处是那条**真实硬件 HID 通路**: OS 看到的是真实物理键鼠。这条真实 HID 加上输入侧零驱动, 正是无障碍辅助和兼容性测试用得上的点; 如果输入不需要以 USB 设备的形式到达, 上面那些纯软件 server 更省事。
-
-## 开源路线图、参与贡献与 License
-
-固件、线协议与 MCP server 全部 MIT 开源。
-
-| 组件 | 状态 |
-|---|---|
-| **clawtouch-mcp**(本仓库) | ✅ 已发布 |
-| **[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)** — 固件 + 协议模块,wire epoch 1 | ✅ 已发布 |
-| **clawtouch-bridge-sdk** — Python + Node HID SDK | 🔵 规划中 |
-
-### 参与贡献
-
-欢迎 PR:新增映射现有 HID 原语的 MCP 工具、Bug 修复、客户端集成示例、文档改进、非中文 README 翻译。
-
-不接受的 PR:agent 循环逻辑或应用层功能(故意排除在范围外 — 见[可接受用途](#可接受用途)),以及特定应用的适配器。
-
-`clawtouch-mcp` 由 **北京亭桥科技** 维护 —— ClawTouch 产品团队([clawtouch.cn](https://clawtouch.cn))。
-
-### License
-
-MIT © 北京亭桥科技有限公司 — 见 [LICENSE](LICENSE) (英文版, 法定
-依据) 和 [LICENSE.zh-CN.md](LICENSE.zh-CN.md) (非官方中文翻译,
-仅供参考)。
-
-第三方依赖和许可见 [NOTICE](NOTICE). 商标 (ClawTouch、Tinqiao 等
-亭桥旗下商标, 及本仓库引用的第三方商标) 由 [TRADEMARKS.md](TRADEMARKS.md)
-单独规约 —— MIT 协议**不**授予任何商标权利。
-
-其他问题:`support@tinqiao.com`
-
-## 架构总览
-
-```mermaid
-flowchart LR
-    A["<b>LLM Agent</b><br/><sub>Claude Desktop / Cline /<br/>Cursor / OpenClaw / Hermes / ...</sub>"]
-        -->|"stdio<br/>JSON-RPC<br/>MCP 2024-11-05"| B["<b>clawtouch-mcp</b><br/><sub><i>本仓库</i><br/>MCP server + 14 HID + 3 device 工具</sub>"]
-    B -->|"USB-CDC<br/>v1.0 带帧字节"| C["<b>Pico 2</b><br/><sub>+ ClawTouch HID 固件<br/>(RP2350 / CircuitPython)</sub>"]
-    C -->|"USB HID<br/>报告"| D["<b>目标 OS</b><br/><sub>Windows / macOS / Linux<br/>标准 HID 驱动栈</sub>"]
-    classDef this fill:#fef3c7,stroke:#d97706,stroke-width:3px,color:#78350f;
-    class B this;
-```
-
-本仓库就是中间这一跳的 MCP server:把 MCP 工具调用翻译成 USB-CDC 上的带帧字节,固件再转成标准 USB HID 报告。
+由北京亭桥科技维护，也就是 [ClawTouch](https://clawtouch.cn) 的团队。其他问题：`support@tinqiao.com`

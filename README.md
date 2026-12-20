@@ -1,495 +1,169 @@
 <!-- mcp-name: io.github.tinqiao-oss/clawtouch-mcp -->
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/README.zh-CN.md)
 
 # clawtouch-mcp
 
 > **Give your AI agent real hands.**
-> An MCP server that turns any MCP-compatible client — [Claude Desktop](https://claude.ai/download),
-> [Cline](https://github.com/cline/cline), [Continue](https://github.com/continuedev/continue),
-> [Cursor](https://www.cursor.com/), [OpenClaw](https://github.com/openclaw/openclaw),
-> [Hermes Agent](https://github.com/NousResearch/hermes-agent) and any other —
-> into something that can move a real mouse and press real keys through a USB HID device.
+> An MCP server that lets Claude Desktop, Cursor, Cline, OpenClaw, Hermes Agent
+> or any other MCP client move a real mouse and press real keys through a USB
+> HID device.
 
 [![PyPI version](https://img.shields.io/pypi/v/clawtouch-mcp.svg)](https://pypi.org/project/clawtouch-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/clawtouch-mcp.svg)](https://pypi.org/project/clawtouch-mcp/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/LICENSE)
 [![Website: clawtouch.cn](https://img.shields.io/badge/website-clawtouch.cn-orange.svg)](https://clawtouch.cn/en/open-source.html)
 [![clawtouch-mcp MCP server](https://glama.ai/mcp/servers/tinqiao-oss/clawtouch-mcp/badges/score.svg)](https://glama.ai/mcp/servers/tinqiao-oss/clawtouch-mcp)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/tinqiao-oss/clawtouch-mcp/master/docs/assets/hero.png" alt="clawtouch-mcp data flow: an AI agent sends MCP tool calls over stdio JSON-RPC to clawtouch-mcp, which forwards framed bytes over USB-CDC to a Raspberry Pi Pico 2 running ClawTouch HID firmware, which emits standard USB HID reports to the target OS (Windows / macOS / Linux)." width="900">
+  <img src="https://raw.githubusercontent.com/tinqiao-oss/clawtouch-mcp/master/docs/assets/hero.png" alt="clawtouch-mcp data flow: an AI agent sends MCP tool calls over stdio JSON-RPC to clawtouch-mcp, which forwards framed bytes over USB-CDC to a Raspberry Pi Pico 2 or ESP32-S3 running ClawTouch HID firmware, which emits standard USB HID reports to the target OS (Windows / macOS / Linux)." width="900">
 </p>
 
----
+`clawtouch-mcp` runs on the computer you want to control and offers mouse and
+keyboard actions as MCP tools. Each call goes over USB serial to a small board
+plugged into that computer, and the board passes it on as an ordinary USB mouse
+or keyboard report.
 
-## What is this?
+- **Real input.** The system sees a physical mouse and keyboard, not synthetic
+  events, and needs no input driver.
+- **Local.** No account, no API key, and the server makes no network calls.
+- **Just the hands.** No LLM and no agent loop. Your agent reads the screen and
+  decides what to do.
 
-A standalone Python process that speaks **Model Context Protocol** (MCP) over
-stdio and exposes mouse / keyboard primitives — `hid.click`, `hid.type`,
-`hid.scroll`, key combos, `hid.screenshot` — to whatever AI agent you already
-use. Under the hood it talks over USB serial to a **ClawTouch HID device** (a
-Raspberry Pi Pico 2 running the open [ClawTouch HID firmware](#hardware), or any
-turnkey ClawTouch box) and translates each tool call into a real USB HID report.
-The target OS sees a **genuine physical keyboard and mouse** — input arrives on
-the same driver path as any plugged-in peripheral, not as a software-injected
-synthetic event.
+It suits kiosks and locked-down machines, accessibility, compatibility testing
+and test rigs. For everyday desktop apps, software-only control is usually
+enough.
 
-> 📦 MIT-licensed. No ClawTouch backend, no LLM, no agent loop on top —
-> just the raw HID plumbing so other agent stacks can talk to real hardware.
-
-> ⚠️ This gives an agent **real keyboard / mouse reach** over a machine —
-> the same reach as a person at the keyboard. Read [Safety](#safety) first.
-
-## Why hardware HID?
-
-Software automation (PyAutoGUI, OS-level input APIs, multimodal click-the-screen
-models) injects **synthetic** input events into a session — which requires an
-agent process running on the target machine, in that user session, with focus.
-A USB HID peripheral works the other way around: it emits **real** HID reports
-that travel the standard OS HID driver stack, exactly like a plugged-in keyboard
-or mouse. The OS recognizes the Pico natively as a standard USB HID class device
-and needs **no mouse / keyboard driver and no HID agent process** on the input
-side of the target. That difference is the whole point of this project — every
-other section below just builds on it.
-
-**The board acts on the machine it is plugged into.** It takes its commands
-over the same USB cable it types through, so `clawtouch-mcp` runs on that
-machine too — the input side still needs no driver. The agent itself can run
-elsewhere; see [Deployment modes](#deployment-modes).
-
-**Good for:**
-
-- **Kiosks / locked-down machines** — no input driver or input agent to
-  install or keep running: the board is a standard USB keyboard and mouse
-  (`clawtouch-mcp` itself runs on the machine).
-- **Accessibility** — let a user drive their own computer via an agent issuing
-  HID commands, without fighting per-app synthetic-input compatibility.
-- **Compatibility testing** — verify your software handles *external* HID input
-  correctly, which can differ from injected synthetic events.
-- **Test rigs** — an agent on your dev laptop drives a test machine that runs
-  `clawtouch-mcp` (started over SSH, for example — see Deployment modes).
-
-**Not for:**
-
-- **Mass account creation / multi-account operations** — a single-host tethered
-  peripheral is structurally a poor fit; one device drives exactly one target,
-  and to drive ten machines you buy ten devices.
-- **Application-specific scripted shortcuts** (selectors, fixed-flow scripts for
-  a particular site or app). Those belong in agent / RPA frameworks built on top
-  of this primitive layer, not in this layer itself.
-
-For standard desktop apps (browser, IDE, office suites) the software-only path
-is already enough — the hardware is just an extra option there, not a
-requirement. Its irreplaceable value is the cases above, where the input has to
-arrive as a genuine physical HID device with no input driver or input agent on
-the target. For the compliance boundary on the "not for" cases, see
-[Acceptable use](#acceptable-use).
+> ⚠️ A connected agent can do whatever a person at the keyboard can. Read
+> [Safety](#safety) before you connect one.
 
 ## Quickstart
 
-> ⚠️ Before you start: read [Safety](#safety) — a connected agent can operate this machine like a person at the keyboard.
+1. **Get a board.** Flash a Raspberry Pi Pico 2 (about $8) with the open
+   [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) firmware
+   ([guide](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.md)),
+   or get a [pre-flashed kit](https://clawtouch.cn/en/open-source.html#get-hardware)
+   (ships within China). An ESP32-S3 works too, but always needs `--port`.
 
-### Install
+2. **Install** (Python 3.10+). Leave out `[screenshot]` if the agent does not
+   need to see the screen.
 
-```bash
-pip install clawtouch-mcp                     # minimal (serial only)
-pip install 'clawtouch-mcp[screenshot]'       # + mss + Pillow (JPEG, Retina resize)
-pip install 'clawtouch-mcp[screenshot-min]'   # mss only — no native deps, works
-                                              # under hardened-runtime hosts
-pip install 'clawtouch-mcp[window]'          # pyobjc — macOS needs it for
-                                              # screen.windows; no-op elsewhere
-```
+   ```bash
+   pip install "clawtouch-mcp[screenshot]"
+   ```
 
-**Platform-specific setup guides** (recommended on first install):
+3. **Add it to your MCP client.** For Claude Desktop, in
+   `claude_desktop_config.json`:
 
-* **Windows** — [`docs/windows-setup.md`](docs/windows-setup.md): dual
-  COM port enumeration, VS Code Claude extension `.mcp.json` config,
-  full window restart required, display-scaling notes.
-* **macOS** — [`docs/macos-setup.md`](docs/macos-setup.md): Keyboard
-  Setup Assistant dialog on first plug-in, dual USB-CDC ports, Screen
-  Recording permission, Pinyin IME punctuation gotchas.
+   ```json
+   {
+     "mcpServers": {
+       "clawtouch": {
+         "command": "clawtouch-mcp",
+         "args": ["--allow-screenshot"]
+       }
+     }
+   }
+   ```
 
-### Run
+   `--allow-screenshot` lets the agent capture this screen; screenshots stay off
+   without it. Configs for Claude Code, Cursor, OpenClaw, Hermes Agent, ChatGPT
+   Desktop, Codex CLI, Cherry Studio and Trae are in
+   [INTEGRATIONS.md](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/examples/integrations/INTEGRATIONS.md).
 
-```bash
-# 1. Auto-detect HID board AND auto-detect screen size (v0.2.3+)
-clawtouch-mcp
+4. **Restart the client and try it:** *"Take a screenshot, find the search box,
+   click it and type hello world."*
 
-# 2. Explicit port (Windows), screen still auto-detected
-clawtouch-mcp --port COM7
+The [Windows](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/windows-setup.md)
+and [macOS](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/macos-setup.md)
+guides cover serial ports, permissions and input methods.
 
-# 3. Pin screen size manually (e.g. clamp to one monitor in a multi-monitor setup)
-clawtouch-mcp --screen 1920x1080
+| Option | What it does |
+|---|---|
+| `--port COM7` | Use this serial port. Without it, a Raspberry Pi board is found automatically |
+| `--screen 1920x1080` | Keep coordinates inside this area. Default: the primary monitor |
+| `--allow-screenshot` | Turn on `hid.screenshot` and `screen.windows` |
+| `--mock` | No board needed: calls succeed, nothing moves |
 
-# 4. No hardware — everything is logged, nothing moves (dev/CI mode)
-clawtouch-mcp --mock --log-level INFO
-```
-
-> v0.2.3+ auto-detects the primary monitor's physical pixel size on
-> startup so coordinates clamp to the actual screen rather than a
-> hard-coded `1920x1080`. Use `device.info` from your MCP client to
-> see what was detected (`screen.source` is `"detected"` /
-> `"explicit"` / `"unset"`).
-
-### Use with Claude Desktop
-
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`
-(macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
-
-```json
-{
-  "mcpServers": {
-    "clawtouch": {
-      "command": "clawtouch-mcp",
-      "args": ["--port", "COM7", "--screen", "1920x1080"]
-    }
-  }
-}
-```
-
-Restart Claude Desktop. You should see `clawtouch` show up in the MCP server
-list with 17 tools available (14 HID + 3 device; +2 if you pass
-`--allow-screenshot`, which enables `hid.screenshot` and `screen.windows`). Try:
-
-> Take a screenshot of my screen, find the search box, click it, and type
-> "hello world".
-
-(Requires `--allow-screenshot` to enable the `hid.screenshot` tool — off by
-default for privacy.)
-
-### Other MCP clients
-
-Copy-pasteable config for 7 verified clients (Claude Desktop / Code,
-Cursor, OpenClaw, Hermes Agent, ChatGPT Desktop / Codex CLI,
-Cherry Studio, Trae IDE) — see
-[`examples/integrations/INTEGRATIONS.md`](examples/integrations/INTEGRATIONS.md).
-PRs adding new clients welcome.
-
-## Deployment modes
-
-*Is the agent on the same machine as the screen?* `clawtouch-mcp` covers the **input side** (agent tool call → HID report → real input), plus an opt-in `hid.screenshot` of the machine it runs on. What the agent does with the screen — reading it, deciding what to do next — is not in this repo.
-
-**Local mode — the common case.** agent + `clawtouch-mcp` + Pico + the controlled screen all on **one PC**. `hid.screenshot` captures that same screen, so the visual feedback loop closes naturally; the Pico is a standard USB HID device needing no driver. Good for accessibility, single-machine RPA, compatibility testing, in-machine kiosk self-service.
-
-**Agent on another machine.** The board takes its commands over its USB CDC data channel — the same cable that carries its keyboard and mouse — so it always acts on the machine it is plugged into, and `clawtouch-mcp` runs there. The agent can still run elsewhere: have your MCP client start `clawtouch-mcp` on the target machine through any transport it supports (an SSH command, for example). Keys, typing and relative mouse moves then work as they do locally. Absolute clicks and moves read the cursor position, and `hid.screenshot` reads the screen, so for those the server has to run inside the machine's logged-in desktop session — which a plain SSH login often is not: on Linux, set `DISPLAY` (and `XAUTHORITY`) for the desktop's X server; on Windows, OpenSSH sessions sit outside the interactive desktop, so start the server from within the session instead; on macOS it works once Screen Recording is granted (see [macOS setup](docs/macos-setup.md)). What this firmware does not provide is a way to drive a machine that runs nothing at all: that would need a second command path to the board, which is not part of this repo.
-
-## Safety
-
-> Read this before connecting an autonomous agent. The runtime limits
-> above are flood / typo guards, **not** a security boundary against a
-> misbehaving agent.
-
-### Runtime safety limits
-
-* Coordinates **clamped** to `--screen WxH` so an agent can't move the mouse
-  to bogus pixel positions.
-* Typed text **capped at 4096 chars** per call.
-* `hid.type` is for **ASCII / US-keyboard-layout text**. Control
-  characters (newline / tab / etc.) are **stripped** by default so an
-  agent's multi-line draft isn't accidentally submitted — send Enter with
-  `hid.key("enter")` and Tab with `hid.key("tab")`. Text containing anything
-  outside ASCII (CJK, emoji, curly quotes) is **refused before any of it is
-  typed** — the firmware would otherwise stop at the first such character with
-  the text half entered; put that text on the clipboard and paste it instead.
-* All operations **rate-limited** to `--ops-per-sec` (default 20). This
-  counts *tool calls*, not individual HID reports — one call such as
-  `hid.drag` or a long `hid.type` emits many reports, so the effective
-  HID-report rate is higher. It is a flood / typo guard, not a security
-  throttle.
-* `hid.screenshot` is **disabled unless** you pass `--allow-screenshot`.
-* `hid.release_all` exposed for use as a panic-stop tool from the agent.
-
-### What an agent connected to this can do
-
-`clawtouch-mcp` turns your agent's tool calls into **real USB HID input** — the
-same property that makes the legitimate use cases work (kiosks, accessibility,
-compatibility testing, test rigs) carries a symmetric risk:
-
-**An autonomous agent connected here has, in practice, the same reach over the
-host as a person sitting at the keyboard.** It can open any application, run
-commands in a terminal, install or remove software, and read, move, or delete
-files. Because the input arrives as ordinary HID, a confirmation prompt is not
-by itself a reliable barrier — treat any consent dialog as something the agent
-may act on. `clawtouch-mcp` does **not** inspect intent or content; it
-faithfully forwards each call to the hardware.
-
-This can happen **without you intending it**, because the *agent* decides what
-to do. The usual triggers:
-
-- **Prompt injection.** Untrusted text the agent reads off the screen, a web
-  page, or an image can carry instructions that override yours.
-- **Model error.** The model misunderstands the task and acts on the wrong
-  window, file, or button.
-- **Over-broad autonomy.** The more open-ended the task and the fewer the
-  checkpoints, the larger the blast radius.
-
-This is an **unintended failure mode**, not a supported use — deliberately
-using HID input to defeat a system's security controls is out of scope under
-**Acceptable use** below. It is also distinct from software bugs in
-[`SECURITY.md`](SECURITY.md): none of those cover an agent acting against your
-own intent. The MIT "AS IS / no warranty" clause is a liability disclaimer, not
-an informed-risk notice; responsibility for running an autonomous agent safely
-sits with you as the deployer. This notice is provided for information only —
-it does not modify, narrow, or expand the MIT License, create any warranty or
-duty of care, or shift liability to Tinqiao; the MIT no-warranty / no-liability
-terms continue to govern in full.
-
-### Operator mitigations
-
-Treat an agent driving HID input like giving a capable but not-fully-trusted
-operator real hands on the machine. Recommended:
-
-- **Use a dedicated, wipeable machine (or a VM / container)** — not your primary
-  computer. Local mode puts agent and target on one PC: convenient, but the
-  largest blast radius; prefer a separate machine where you can.
-- **Run under a least-privilege OS account**, never as administrator / root —
-  the agent inherits whatever that account can do.
-- **Keep secrets and logged-in accounts off the target** — no saved passwords,
-  no authenticated sessions, no credentials in the prompt.
-- **Keep a human in the loop** for consequential or irreversible actions
-  (installing/deleting software, sending messages, financial transactions,
-  agreeing to terms); don't leave the agent unattended on open-ended tasks.
-- **Isolate the network** (e.g. a domain allowlist) to limit exposure to
-  malicious or injection-bearing content.
-- **Treat everything read from screen or web as untrusted input** and keep it
-  away from sensitive data and actions.
-- **Keep a panic stop reachable.** `hid.release_all` releases every held key and
-  button from the agent side; physically unplugging the HID device's USB cable
-  is the most reliable stop and removes the agent's input path entirely.
-
-If you deploy this on behalf of others (accessibility, managed RPA), inform
-those end users of these risks and obtain their consent.
+`clawtouch-mcp --help` lists the rest.
 
 ## Tools
 
-Nineteen tools in all: **fourteen always-on `hid.*` input tools**, **three
-`device.*` diagnostics** that send no input, and **two opt-in screen tools**
-(`hid.screenshot` and `screen.windows`, off unless you pass
-`--allow-screenshot`). Without the flag the startup log reads
-`14 HID tools + 3 device tools + 0 screen tools registered`; with it,
-`15 HID tools + 3 device tools + 1 screen tools` (`hid.screenshot` is counted
-under its `hid.` prefix).
+17 by default, 19 with `--allow-screenshot`:
 
-| Tool | Since | Purpose |
-|------|-------|---------|
-| `hid.click` | v1.0 | Click at (x, y) |
-| `hid.move` | v1.0 | Move the mouse to (x, y) |
-| `hid.hover` | v1.0 | Move to (x, y), then idle |
-| `hid.type` | v1.0 | Type ASCII text (US layout) |
-| `hid.scroll` | v1.0 | Wheel scroll up / down |
-| `hid.key` | v1.0 | Press a named key or shortcut (`enter`, `ctrl+c`, …) |
-| `hid.release_all` | v1.0 | Panic stop — release every held button and key |
-| `hid.mouse_button_down` | v1.1 | Press a mouse button without releasing (drag start) |
-| `hid.mouse_button_up` | v1.1 | Release a held mouse button (drag end) |
-| `hid.drag` | v1.1 | Drag from one point to another while holding a button |
-| `hid.key_press` | v1.1 | Press a key/shortcut without releasing |
-| `hid.key_release` | v1.1 | Release a held key (no args = release everything) |
-| `hid.hold_key` | v1.1 | Press, wait, then release |
-| `hid.batch` | v0.4.0 | Run a pre-planned sequence of ≤10 HID actions in one call (strict order) |
-| `hid.screenshot` | v1.0 | Screenshot a monitor or a `region` — JPEG q80 default, `format='png'` for lossless. `max_width` bounds the returned width; `markers` stamps two calibration markers for vision-model coordinate work (opt-in, requires `--allow-screenshot`) |
-| `screen.windows` | v0.5.0 | List visible top-level windows with titles and screen rectangles, so a capture can be cropped to one window. On Windows each entry also carries `visible_fraction` — how much of it is actually on top, because a capture of a covered window's rectangle is a capture of whatever covers it — plus `enabled` and a `raise_point`. Those three are **absent** where they could not be measured (macOS, or a rectangle too small to sample). `foreground` is measured on both platforms but follows the same rule — absent on the rare occasion the OS could not be asked at all — and `minimized` is measured on Windows only. Absent means not measured, never measured-and-fine (opt-in, requires `--allow-screenshot`; Windows + macOS) |
-| `device.list` | v1.0 | List candidate HID board ports |
-| `device.info` | v1.0 | Active connection info |
-| `device.status` | v0.6.1 | Ask the board what it is: firmware version, board name, and whether moves use the absolute pointer (and if not, why). Opens the port if it is closed; sends no HID report, so nothing is pressed or moved. "No board" and "board silent" come back as answers, not errors |
+| Group | Tools |
+|---|---|
+| Mouse | `hid.click` `hid.move` `hid.hover` `hid.drag` `hid.scroll` `hid.mouse_button_down` `hid.mouse_button_up` |
+| Keyboard | `hid.type` `hid.key` `hid.key_press` `hid.key_release` `hid.hold_key` |
+| Batch, panic stop | `hid.batch` `hid.release_all` |
+| Board | `device.list` `device.info` `device.status` |
+| Screen (opt-in) | `hid.screenshot` `screen.windows` |
 
-**Coordinates & behavior.** Click / move / hover are **absolute by default**:
-the server queries the OS cursor position (Win32 / CoreGraphics / X11), computes
-the offset to your target, and sends a **relative delta** to the firmware — so
-`{"x": 640, "y": 360}` lands at that screen pixel. On Windows with clawtouch-hid
-firmware 1.2+, a target on the primary monitor is first reached with one
-absolute-pointer report (measured: ~30 ms instead of ~200 ms, on the pixel);
-the cursor is still read back before anything is clicked, older firmware keeps
-the relative path, and `--no-abs-pointer` turns it off. Pass `relative=true` to skip
-the OS query and send a raw pixel delta instead. Where the OS cursor can't be
-read (Wayland, or any OS-query failure) the call returns an **explicit error** —
-it never silently guesses and clicks the wrong place. `hid.drag` composes
-`mouse_button_down` → glided `move` → `mouse_button_up`; the `v1.1` button/key
-hold pair (`mouse_button_*`, `key_press` / `key_release`, `hold_key`) maps onto
-the Computer-Use Anthropic (CUA) action set. `hid.batch` runs a short,
-pre-planned list of these actions (≤10) in one call, in strict order —
-a transport convenience for action lists you already know (e.g. several
-fixed coordinates a solver computed), **not** a control-flow / "act →
-observe → decide" layer; for that you still issue separate calls.
-Consecutive clicks are auto-spaced by a small default gap (~50 ms) so the
-OS doesn't merge or drop them; override per op with `delay_ms` (set 0 to
-opt out).
+- Coordinates are screen pixels (points on a Retina Mac). If the cursor position
+  cannot be read, as on Wayland, the call returns an error instead of guessing.
+- `hid.type` takes plain ASCII. For Chinese, emoji or curly quotes, put the text
+  on the clipboard and paste it.
+- The board acts on the computer it is plugged into, so the server runs there.
+  The agent can be on
+  [another machine](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/usage.md#agent-on-another-machine).
 
-**Tool selection.** The server ships built-in selection guidance so an agent
-reaches for physical HID only when it's the right answer: an MCP `instructions`
-field in the `initialize` response, plus a per-tool `HID_PREFIX` prepended to
-every `hid.*` description (so the cue survives even if a client ignores the
-server-level field). Both say the same thing — prefer `hid.*` only as a
-**fallback**, when no file / browser / OS API can do the job, or when the user
-explicitly asks for physical keyboard / mouse input. The read-only `device.*`
-tools carry no prefix.
+[Using clawtouch-mcp](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/usage.md)
+describes every tool, how moves and clicks work, and how to write your own loop.
 
-## Examples
+## Safety
 
-Most agents reach `clawtouch-mcp` through an MCP client (Claude Desktop / Code, Cursor, and others) — copy-pasteable configs for the verified clients are in [`examples/integrations/INTEGRATIONS.md`](examples/integrations/INTEGRATIONS.md).
+An agent connected here can open programs, run commands and delete files. Prompt
+injection or a model mistake can make it do things you never asked for, and the
+server passes every call to the hardware without judging it.
 
-If you're building your own Computer Use loop instead, [`examples/computer_use/`](examples/computer_use/) has two reference implementations that route agent actions through ClawTouch HID:
+- Prefer a separate machine you can wipe, and a least-privilege account.
+- Keep saved passwords and logged-in accounts off it.
+- Keep a person in the loop for anything that cannot be undone.
+- The surest way to stop the input is to unplug the board. `hid.release_all` lets
+  go of held keys and buttons.
 
-- [Claude Computer Use → HID](examples/computer_use/claude_demo.py) — `client.beta.messages.stream` with the `computer_20251124` tool
-- [OpenAI CUA → HID](examples/computer_use/openai_cua_demo.py) — Responses API with `computer-use-preview`
-
-### See it in action
-
-Start the server against your bridge, then any MCP client (Claude
-Desktop, Cline, or your own loop) speaks plain MCP `tools/call` over
-stdio. Each call becomes a real USB-CDC frame to real hardware —
-nothing synthetic.
-
-```text
-$ clawtouch-mcp --port COM7
-[INFO] connected to Pico 2 on COM7 (serial: E660ABCD12345678)
-[INFO] screen auto-detected: 2560x1440 (Windows SM_CXSCREEN/SM_CYSCREEN)
-[INFO] 14 HID tools + 3 device tools + 0 screen tools registered; listening on stdio
-
-# client → server : one click, then one typed string
-#                   (the cursor and keys actually move)
-→ tools/call  hid.click  {"x": 640, "y": 360}
-← result       "clicked at (640, 360)"
-
-→ tools/call  hid.type   {"text": "Hello from MCP"}
-← result       "typed 14 chars in 0.42s"
-```
+[Safety and acceptable use](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/safety.md)
+has the full risk notice, the built-in limits and more ways to reduce the risk.
 
 ## Acceptable use
 
-This server is built for legitimate uses — accessibility, RPA, test
-automation, kiosks where no input driver may be installed. This project
-does **not** support, document, or assist
-with use cases that:
+Built for accessibility, RPA, test automation and kiosks. Not for mass account
+creation or multi-account operations, not for getting around a platform's
+anti-fraud, anti-abuse or risk controls, and not for accounts you are not
+authorized to operate. The
+[full statement](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/safety.md#acceptable-use)
+describes what the maintainers support; it adds no restrictions to the MIT License.
 
-- Bypass, evade, or interfere with any target platform's anti-fraud,
-  anti-abuse, rate-limiting, or risk-control measures.
-- Operate accounts the user does not lawfully own or have explicit
-  authorization to operate.
-- Are prohibited by the target application's Terms of Service in
-  the user's jurisdiction.
-- Violate applicable law — including, but not limited to, PRC
-  *Anti-Unfair Competition Law* Art. 13 (the Internet sector
-  specific provision; promulgated 2025-06-27, effective
-  2025-10-15) covering improper means — including circumventing
-  technical management measures — to acquire or use another
-  operator's data; *Personal Information Protection Law*;
-  *Cybersecurity Law*; and equivalent laws in other jurisdictions.
+## Related projects
 
-These statements describe the scope of our maintainer support and
-documentation — they are **not** additional restrictions on the
-MIT License, which continues to govern all use, modification, and
-redistribution of the source code. Users are independently
-responsible for evaluating their specific use case against
-applicable laws and the target platform's ToS.
+If the input does not have to come from a USB device, software-only servers such
+as [computer-use-mcp](https://github.com/domdomegg/computer-use-mcp) and
+[computer-control-mcp](https://github.com/AB498/computer-control-mcp) are simpler.
+[mcp-serial-hid-kvm](https://github.com/sunasaji/mcp-serial-hid-kvm) also sends
+input through hardware, using a USB-HID chip and a capture card, and
+[HIDAgent](https://arxiv.org/abs/2602.00492) from CMU is a research toolkit with a
+similar idea. Here the firmware and the wire protocol are open too, in
+[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid).
 
-## Content generation — out of scope
+## Contributing and license
 
-`clawtouch-mcp` exposes hardware HID actions (mouse / keyboard / scroll
-/ key combos / screenshot) as MCP tools. It does **not** generate,
-synthesize, recommend, or otherwise produce text, image, audio, or
-video content. The calling LLM agent is the content-generating party
-and is solely responsible for any generated content and for
-compliance with any content-labeling or content-moderation
-obligations applicable in its jurisdiction (e.g. PRC *AI Generated
-Content Labeling Measure* effective 2025-09-01).
+Bug fixes, client configs, docs, translations and tools built on the existing HID
+actions are welcome; see
+[CONTRIBUTING.md](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/CONTRIBUTING.md).
+A Python + Node SDK, `clawtouch-bridge-sdk`, is planned.
 
-## Hardware
-
-This server can talk to:
-
-1. **ClawTouch HID device** — pre-flashed dev kit, plug-and-play (ships within China).
-   See [clawtouch.cn](https://clawtouch.cn/en/open-source.html#get-hardware).
-2. **Any RP2350 board running [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)** —
-   the OSS firmware + protocol module (wire epoch 1, frozen envelope) live in their own public repo.
-   Buy a Pico 2 (~$8), flash the firmware, you're done. An
-   [ESP32-S3](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.md#esp32-s3--s2-boards)
-   works too; start the server with `--port`, since only Raspberry Pi boards
-   are detected automatically.
-
-The wire protocol is the same for both — the server doesn't care which one it
-talks to.
-
-## FAQ
-
-**Does this need a ClawTouch account / API key / cloud service?**
-No. This server only speaks USB serial to the HID board. There's no network
-call. No data leaves your machine.
-
-**Can I use this without buying ClawTouch hardware?**
-Yes — buy an $8 Raspberry Pi Pico 2, flash the open-source
-[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) firmware,
-and the server will talk to it the same way as the turnkey device.
-
-**Is there a JavaScript / TypeScript version?**
-Not yet. `clawtouch-bridge-sdk` (Python + Node) is planned — see the
-[Open source roadmap](#open-source-roadmap-contributing--license).
-
-**`hid.screenshot` fails with `ImportError: dlopen(... _imaging ...) code
-signature ... different Team IDs`?**
-Your host Python has a hardened runtime with *library validation*, which only
-allows native extensions signed with the host's own Team ID — so it blocks
-Pillow's `_imaging` (some bundled/launcher Pythons do this). The server
-**auto-detects** this and falls back to the no-native **`mss-png`** backend,
-returning a PNG with an explanatory `note` in the metadata — you don't have to
-do anything. mss itself is pure-Python (ctypes → CoreGraphics, a platform
-framework that's exempt), so it loads fine; only Pillow's compiled extension
-is blocked. To force it, pass `--screenshot-backend mss-png` or install the
-lean `pip install 'clawtouch-mcp[screenshot-min]'` (mss only). To keep Pillow
-(JPEG + higher-quality resize), run `clawtouch-mcp` from a Python without
-library validation, or grant the host Python the
-`com.apple.security.cs.disable-library-validation` entitlement. Either way the
-screenshot's `backend` field and `scale_x`/`scale_y` tell the agent what it
-got — always divide click coordinates by `scale_x`/`scale_y`.
-
-## Related work
-
-The MCP / Computer-Use ecosystem already has projects that hand an LLM agent control of a desktop, in two camps. **Software-only MCP servers on the target PC** — [`domdomegg/computer-use-mcp`](https://github.com/domdomegg/computer-use-mcp), [`AB498/computer-control-mcp`](https://github.com/AB498/computer-control-mcp), the various [`mcp-pyautogui`](https://github.com/hathibelagal-dev/mcp-pyautogui) implementations, and ByteDance's [UI-TARS](https://github.com/bytedance/UI-TARS-desktop) — call PyAutoGUI / OS input APIs in-process: lowest friction, no hardware. **Hardware-bridge servers** send the input from a separate USB device instead: [`sunasaji/mcp-serial-hid-kvm`](https://github.com/sunasaji/mcp-serial-hid-kvm) (a CH9329 / CH9350L USB-HID ASIC plus capture card) is the closest direct peer in architecture, and CMU's [**HIDAgent**](https://arxiv.org/abs/2602.00492) (Bigham, 2026-01; < $30 RP2040 + HDMI-to-USB + CH340 serial bridge, shipped as a Python library) the closest academic peer. `clawtouch-mcp` is in the second group, paired with the open-firmware [`clawtouch-hid`](https://github.com/tinqiao-oss/clawtouch-hid) stack, so the wire protocol is user-extensible and the firmware is auditable — not a fixed-function ASIC.
-
-ClawTouch's irreplaceable edge is the **genuine hardware HID path**: the OS sees a real physical keyboard / mouse. That real HID plus zero driver on the input side is what makes it useful for accessibility and compatibility testing; if you do not need input to arrive from a USB device, the software-only servers above are simpler.
-
-## Open source roadmap, contributing & license
-
-The firmware, wire protocol and MCP server are all MIT-licensed.
-
-| Component | Status |
-|---|---|
-| **clawtouch-mcp** (this repo) | ✅ Released |
-| **[clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)** — firmware + protocol module, wire epoch 1 | ✅ Released |
-| **clawtouch-bridge-sdk** — Python + Node HID SDK | 🔵 Future |
-
-### Contributing
-
-PRs welcome for: new MCP tools mapping to existing HID primitives, bug fixes, client-integration examples, doc improvements, non-English README translations.
-
-Not taking PRs for: agent-loop logic or application-level features (intentionally out of scope — see [Acceptable use](#acceptable-use)) or adapters for specific applications.
-
-`clawtouch-mcp` is maintained by **Tinqiao Technology** — the team behind **ClawTouch** ([clawtouch.cn](https://clawtouch.cn)).
-
-### License
-
-MIT © Beijing Tinqiao Technology Co., Ltd. — see [LICENSE](LICENSE)
-(English, authoritative) and [LICENSE.zh-CN.md](LICENSE.zh-CN.md)
+MIT © Beijing Tinqiao Technology Co., Ltd. — see
+[LICENSE](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/LICENSE)
+(English, authoritative) and
+[LICENSE.zh-CN.md](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/LICENSE.zh-CN.md)
 (non-official Chinese translation, for reference).
 
 Third-party dependencies and their licenses are listed in
-[NOTICE](NOTICE). Trademarks (ClawTouch, Tinqiao, and third-party
-marks referenced in this repository) are covered separately in
-[TRADEMARKS.md](TRADEMARKS.md) — the MIT License does **not** grant
-any trademark rights.
+[NOTICE](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/NOTICE).
+Trademarks (ClawTouch, Tinqiao, and third-party marks referenced in this
+repository) are covered separately in
+[TRADEMARKS.md](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/TRADEMARKS.md)
+— the MIT License does **not** grant any trademark rights.
 
-Questions: `support@tinqiao.com`.
-
-## Architecture overview
-
-```mermaid
-flowchart LR
-    A["<b>LLM Agent</b><br/><sub>Claude Desktop / Cline /<br/>Cursor / OpenClaw / Hermes / ...</sub>"]
-        -->|"stdio<br/>JSON-RPC<br/>MCP 2024-11-05"| B["<b>clawtouch-mcp</b><br/><sub><i>this repo</i><br/>MCP server + 14 HID + 3 device tools</sub>"]
-    B -->|"USB-CDC<br/>v1.0 framed bytes"| C["<b>Pico 2</b><br/><sub>+ ClawTouch HID firmware<br/>(RP2350 / CircuitPython)</sub>"]
-    C -->|"USB HID<br/>reports"| D["<b>Target OS</b><br/><sub>Windows / macOS / Linux<br/>standard HID driver stack</sub>"]
-    classDef this fill:#fef3c7,stroke:#d97706,stroke-width:3px,color:#78350f;
-    class B this;
-```
-
-This repo is the MCP-server hop: it translates MCP tool calls into framed bytes over USB-CDC; the firmware turns them into standard USB HID reports.
+Maintained by Tinqiao Technology, the team behind
+[ClawTouch](https://clawtouch.cn). Questions: `support@tinqiao.com`.

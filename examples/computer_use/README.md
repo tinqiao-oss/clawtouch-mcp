@@ -29,9 +29,10 @@ What this gets you:
 
 What it does **not** get you:
 
-- These demos run on **one machine**. To control a different machine
-  from the agent's machine, you also need a screenshot path back from
-  the target (HDMI capture card or a thin agent on the target).
+- These demos run on **one machine**, the one the board is plugged into:
+  the board takes its commands over the same USB cable it types into. To
+  control a different machine, see
+  [Agent on another machine](../../docs/usage.md#agent-on-another-machine).
 - ClawTouch's safety rails (`--screen` clamping, `--ops-per-sec`
   rate limit) only apply when you go through `clawtouch-mcp`. When
   importing the bridge directly as these demos do, **your application
@@ -50,7 +51,7 @@ What it does **not** get you:
 │ This demo script       │  ← maps action → HID primitive
 │ (orchestrator loop)    │
 └──────────┬─────────────┘
-           │ bridge.mouse_move(500,300) + mouse_click("left")
+           │ move to (500,300), then bridge.mouse_click("left")
            ▼
 ┌────────────────────────┐
 │ SerialHidBridge        │  ← clawtouch_mcp.bridge
@@ -71,7 +72,7 @@ What it does **not** get you:
 ## Install
 
 ```bash
-pip install clawtouch-mcp[screenshot]  # mss for screenshots
+pip install "clawtouch-mcp[screenshot]"  # mss for screenshots
 # These demos drive beta / preview Computer Use APIs — install a recent SDK
 # (an old cached or transitively-pinned version can 404 on the beta endpoints):
 pip install -U anthropic               # for claude_demo.py
@@ -91,7 +92,7 @@ export OPENAI_API_KEY=sk-...
 # Real Pico, real screen
 python claude_demo.py "open my browser and search for ClawTouch"
 
-# No hardware — actions are logged but nothing moves
+# No hardware — the loop runs, nothing moves
 python claude_demo.py --mock "open my browser and search for ClawTouch"
 
 # Specify port + screen dimensions
@@ -106,14 +107,14 @@ ClawTouch HID primitives:
 | LLM action | HID call |
 |------------|----------|
 | `screenshot` | `mss.grab()` → PNG → base64 (does NOT go through HID) |
-| `mouse_move(x, y)` | `bridge.mouse_move(x, y)` |
+| `mouse_move(x, y)` | `_move_to_absolute(x, y)`: read the cursor, send relative `bridge.mouse_move` steps until it is there |
 | `left_click` / `right_click` / `middle_click` | `bridge.mouse_click(button)` |
 | `double_click` | `bridge.mouse_click("left", double=True)` |
 | `type(text)` | `bridge.type_text(text)` |
 | `key(text)` | `bridge.key_combo(modifiers, key)` (parses "ctrl+c") |
 | `scroll(direction, amount)` | `bridge.mouse_scroll(±delta)` |
 | `cursor_position` | Not supported (HID is fire-and-forget); returns `(0, 0)` |
-| `left_click_drag` | `bridge.mouse_button_down` → glided move → `bridge.mouse_button_up` (real drag, v1.1) |
+| `left_click_drag` | `bridge.mouse_button_down` → the same move → `bridge.mouse_button_up` (real drag, v1.1) |
 | `left_mouse_down` / `left_mouse_up` | `bridge.mouse_button_down` / `bridge.mouse_button_up` (v1.1 button-hold) |
 
 ## Compliance note for deployments touching end users

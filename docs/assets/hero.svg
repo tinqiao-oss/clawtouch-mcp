@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 240" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">clawtouch-mcp data flow</title>
-  <desc id="desc">An AI agent (Claude, Cline, Cursor, OpenClaw, or any MCP client) talks to the clawtouch-mcp server over stdio JSON-RPC. The server forwards framed commands over USB-CDC to a Raspberry Pi Pico 2 running ClawTouch HID firmware, which emits standard USB HID reports to the target operating system (Windows, macOS, or Linux).</desc>
+  <desc id="desc">An AI agent (Claude, Cline, Cursor, OpenClaw, or any MCP client) talks to the clawtouch-mcp server over stdio JSON-RPC. The server forwards framed commands over USB-CDC to a Raspberry Pi Pico 2 or ESP32-S3 running ClawTouch HID firmware, which emits standard USB HID reports to the target operating system (Windows, macOS, or Linux).</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -28,7 +28,7 @@
     <text x="345" y="86" text-anchor="middle" font-size="17" font-weight="700" fill="#78350f">clawtouch-mcp</text>
     <text x="345" y="106" text-anchor="middle" font-size="10" font-weight="600" fill="#92400e">▼  this repo  ▼</text>
     <text x="345" y="130" text-anchor="middle" font-size="11" fill="#78350f">MCP server (Python)</text>
-    <text x="345" y="146" text-anchor="middle" font-size="11" fill="#78350f">14 HID + 2 device + 1 opt-in</text>
+    <text x="345" y="146" text-anchor="middle" font-size="11" fill="#78350f">mouse and keyboard tools</text>
     <text x="345" y="162" text-anchor="middle" font-size="11" fill="#78350f">stdio framing, safety</text>
   </g>
 
@@ -37,13 +37,13 @@
   <text x="470" y="103" text-anchor="middle" font-size="10" fill="#475569">USB-CDC</text>
   <text x="470" y="130" text-anchor="middle" font-size="10" fill="#475569">v1.0 frames</text>
 
-  <!-- Pico 2 -->
+  <!-- Board -->
   <g>
     <rect x="500" y="60" width="180" height="110" rx="10" fill="#fce7f3" stroke="#be185d" stroke-width="2"/>
-    <text x="590" y="98" text-anchor="middle" font-size="17" font-weight="700" fill="#831843">Pico 2</text>
-    <text x="590" y="125" text-anchor="middle" font-size="11" fill="#9f1239">+ ClawTouch HID</text>
-    <text x="590" y="141" text-anchor="middle" font-size="11" fill="#9f1239">firmware</text>
-    <text x="590" y="157" text-anchor="middle" font-size="10" fill="#9f1239">(RP2350 / CircuitPython)</text>
+    <text x="590" y="98" text-anchor="middle" font-size="17" font-weight="700" fill="#831843">HID board</text>
+    <text x="590" y="125" text-anchor="middle" font-size="11" fill="#9f1239">Pico 2 or ESP32-S3</text>
+    <text x="590" y="141" text-anchor="middle" font-size="11" fill="#9f1239">+ ClawTouch HID firmware</text>
+    <text x="590" y="157" text-anchor="middle" font-size="10" fill="#9f1239">(CircuitPython)</text>
   </g>
 
   <!-- Arrow 3 -->
@@ -62,6 +62,6 @@
 
   <!-- Tagline -->
   <text x="450" y="215" text-anchor="middle" font-size="12.5" fill="#475569">
-    Real USB peripheral · standard HID driver stack · zero software on target
+    Real USB peripheral · standard HID driver stack · no input driver to install
   </text>
 </svg>

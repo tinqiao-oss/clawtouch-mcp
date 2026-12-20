@@ -30,7 +30,7 @@ def main() -> int:
                              "is point-space, so a pixel-space value makes "
                              "absolute clicks fail to converge.")
     parser.add_argument("--ops-per-sec", type=float, default=20.0)
-    parser.add_argument("--mock", action="store_true", help="Do not touch hardware; log calls only.")
+    parser.add_argument("--mock", action="store_true", help="Do not touch hardware: calls succeed, nothing moves.")
     parser.add_argument("--allow-screenshot", action="store_true",
                         help="Enable the hid.screenshot tool (requires mss).")
     parser.add_argument("--screenshot-backend", default="auto",

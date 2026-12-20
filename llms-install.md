@@ -4,8 +4,8 @@
 
 This file gives an AI assistant (e.g. Cline) the exact steps to install and
 configure **clawtouch-mcp**, an MCP stdio server that exposes physical USB HID
-mouse / keyboard actions as agent tools. See [README.md](README.md) for the
-full reference; this is the condensed install path.
+mouse / keyboard actions as agent tools. See [docs/usage.md](docs/usage.md) for
+the full reference; this is the condensed install path.
 
 ## Prerequisites
 
@@ -16,7 +16,7 @@ full reference; this is the condensed install path.
   connected over USB. An ESP32-S3 board works too, but always needs
   `--port`: only Raspberry Pi boards are detected automatically.
 - **No hardware yet?** Run in `--mock` mode: every tool is registered and
-  callable, calls are logged, nothing physically moves. Use this to verify the
+  callable, calls succeed, nothing physically moves. Use this to verify the
   install end-to-end before any hardware is attached.
 - No API key, no account, no cloud, no network access — the server speaks only
   stdio JSON-RPC to the client and USB serial to the board.
@@ -87,15 +87,15 @@ optionally clamp coordinates to one monitor:
 After Cline reloads its MCP servers, the `clawtouch` server should connect and
 expose **17 tools**: 14 always-on `hid.*` input tools + 3 read-only `device.*`
 tools. Passing `--allow-screenshot` adds two more — `hid.screenshot` and
-`screen.windows` — for 19. On startup the server logs
-`14 HID tools + 3 device tools + 0 screen tools registered` to stderr. Call `device.info` to see the active connection — in `--mock` it reports
-the mock backend.
+`screen.windows` — for 19. Call `device.info` to see the active connection — in
+`--mock` it reports the mock backend. With `--log-level INFO` the server also logs
+`14 HID tools + 3 device tools + 0 screen tools registered` to stderr at startup.
 
 ## Safety
 
 This grants an agent real keyboard / mouse reach over the host — the same reach
-as a person at the keyboard. Read the **Safety** section of
-[README.md](README.md#safety) before connecting an autonomous agent: prefer a
+as a person at the keyboard. Read
+[Safety and acceptable use](docs/safety.md) before connecting an autonomous agent: prefer a
 dedicated / wipeable machine and a least-privilege account, keep a human in the
 loop for consequential actions, and keep `hid.release_all` (or simply unplugging
 the device) reachable as a panic stop.

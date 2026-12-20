@@ -7,6 +7,34 @@ versions adhere to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Docs — a shorter README
+
+The READMEs (English and Chinese) now cover what the server is, how to set it
+up, the tool list and the key safety points. The rest moved: tool details,
+moves and clicks, running the agent on another machine and screenshots to
+[docs/usage.md](docs/usage.md); the risk notice, limits and acceptable-use text,
+word for word, to [docs/safety.md](docs/safety.md). Links in the English README
+are absolute now, so they also work on PyPI. The sample session was removed: its
+replies no longer matched what the server returns.
+
+### Docs — corrections after checking every page against the code
+
+- Turning a point in a screenshot into a click takes the image's `capture_rect`
+  as well as its `image_scale`; `docs/usage.md` now gives the formula. The
+  Windows guide said no conversion was needed, which is wrong above 4 million
+  pixels (5120×1440, 4K).
+- Windows guide: the install command called `pip` inside a `uv` environment,
+  which has none, and the clipboard sample raised an error on 64-bit Python.
+  Pass `region` to the `hid.screenshot` tool; there is no `--region` flag.
+- macOS guide: the mouse check asked for an absolute move, which the board
+  carries out as a relative one.
+- `--mock` was described as logging every call. It does not: calls succeed and
+  nothing moves.
+- Leaving out `--screen` does not turn clamping off; the server then uses the
+  display it detects.
+- The tool list no longer has a "since" column, which mixed protocol versions
+  with package versions.
+
 ### Docs — ESP32-S3 / S2 boards need `--port`
 
 The clawtouch-hid firmware now runs on ESP32-S3 boards as well. They (and the
