@@ -13,7 +13,8 @@ full reference; this is the condensed install path.
 - **Hardware (for real input):** a ClawTouch HID device, or any Raspberry Pi
   Pico 2 / RP2350 board flashed with the open
   [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid) firmware,
-  connected over USB.
+  connected over USB. An ESP32-S3 board works too, but always needs
+  `--port`: only Raspberry Pi boards are detected automatically.
 - **No hardware yet?** Run in `--mock` mode: every tool is registered and
   callable, calls are logged, nothing physically moves. Use this to verify the
   install end-to-end before any hardware is attached.

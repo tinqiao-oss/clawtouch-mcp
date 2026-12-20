@@ -205,7 +205,8 @@ plugins already provides it.
 
 You also need the hardware: a Raspberry Pi Pico 2 (about ¥55 / $8) running
 the open [ClawTouch HID firmware](https://github.com/tinqiao-oss/clawtouch-hid).
-Every click and
+An ESP32-S3 works too, with `port` set: only Raspberry Pi boards are found
+automatically. Every click and
 keystroke this plugin makes goes out through that board, so without one it
 can look but cannot press anything. Looking is still worth checking first:
 `dryRun: true` locates and reports without pressing anything, and needs no

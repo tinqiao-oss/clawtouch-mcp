@@ -93,6 +93,10 @@ without an error, upgrade.
 The trailing port number depends on USB enumeration order and changes
 when you re-plug — don't hard-code it. Prefer `auto_detect_port()`,
 fall back to `--port COM6` only when you want to pin a specific device.
+If that port cannot be opened, the server still looks for a Raspberry Pi
+board and uses the one it finds; `device.status` shows which port it is on.
+
+An ESP32-S3 / S2 board shows one port, VID `303A`, and always needs `--port`.
 
 ### Natural number sort prevents the `COM10 < COM3` trap
 
@@ -425,5 +429,6 @@ monitors regardless of the clamp rectangle.
 | Windows 10 1809+ | _not yet tested_ | Same code paths — should work |
 | Windows 10 pre-1809 | unsupported | `SetProcessDpiAwareness(2)` (per-monitor v2) needs 1809+. v1 fallback works on older |
 | Pico 2 (RP2350) | Yes | VID `0x2E8A`, PID `0x000B` enumerated correctly |
+| ESP32-S3 | Windows 11, YD-ESP32-S3 N16R8, CircuitPython 10.3.2 | With `--port`: `device.status` connects and reports the absolute pointer. Clicks and typing not checked yet |
 | Claude Code VS Code extension 2.1.x | 2.1.143 verified | Earlier versions may have different MCP loading semantics |
 | Claude Desktop (Windows) | _not yet tested_ | Reads config from `%APPDATA%\Claude\claude_desktop_config.json` — same `mcpServers` shape |

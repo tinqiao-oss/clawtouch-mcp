@@ -543,8 +543,10 @@ class UnavailableBridge:
                 "the Raspberry Pi vendor ID is present, so nothing can be "
                 "pressed. Plug in the board (a Raspberry Pi Pico 2 running the "
                 "clawtouch-hid firmware) and retry this tool call - detection "
-                "runs again on every call. To try the tools without hardware, "
-                "start clawtouch-mcp with --mock (nothing is pressed)."
+                "runs again on every call. Boards of other makers, such as an "
+                "ESP32-S3, are not detected: start clawtouch-mcp with --port "
+                "and the board's serial port. To try the tools without "
+                "hardware, start it with --mock (nothing is pressed)."
             )
         if self._detected == []:
             # Only the --port was tried, and detection found no board at all:
@@ -615,7 +617,7 @@ class UnavailableBridge:
                 (
                     "No Pico board detected"
                     if not self._tried_ports or self._detected == []
-                    else "All candidate Pico ports busy/absent"
+                    else "All candidate ports busy/absent"
                 )
                 + "; every action attempt also lazy-retries reconnect"
             ),

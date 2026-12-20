@@ -402,7 +402,10 @@ This server can talk to:
    See [clawtouch.cn](https://clawtouch.cn/en/open-source.html#get-hardware).
 2. **Any RP2350 board running [clawtouch-hid](https://github.com/tinqiao-oss/clawtouch-hid)** —
    the OSS firmware + protocol module (wire epoch 1, frozen envelope) live in their own public repo.
-   Buy a Pico 2 (~$8), flash the firmware, you're done.
+   Buy a Pico 2 (~$8), flash the firmware, you're done. An
+   [ESP32-S3](https://github.com/tinqiao-oss/clawtouch-hid/blob/master/docs/flash-guide.md#esp32-s3--s2-boards)
+   works too; start the server with `--port`, since only Raspberry Pi boards
+   are detected automatically.
 
 The wire protocol is the same for both — the server doesn't care which one it
 talks to.
