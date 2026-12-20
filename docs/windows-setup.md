@@ -31,7 +31,7 @@ Then install `clawtouch-mcp` (use the `[screenshot]` extra if you plan
 to call `hid.screenshot`, e.g. with Claude Computer Use):
 
 ```powershell
-C:\Users\<you>\clawtouch-test-env\Scripts\python.exe -m pip install "clawtouch-mcp[screenshot]"
+uv pip install --python C:\Users\<you>\clawtouch-test-env\Scripts\python.exe "clawtouch-mcp[screenshot]"
 ```
 
 ## First-time Pico hookup
@@ -84,11 +84,11 @@ USB Serial Device (COM6)  USB\VID_2E8A&PID_000B&MI_02\...
 - `MI_00` = REPL console (firmware debug output)
 - `MI_02` = protocol data channel (HID commands)
 
-`auto_detect_port()` automatically picks the data channel (the
-higher-numbered COM, e.g. **COM6** in the example above). This was
-fixed in **v0.2.1** after the previous version returned the REPL
-console silently. If you're on v0.2.0 and see `ping()` return `False`
-without an error, upgrade.
+`auto_detect_port()` picks the data channel by its USB interface number
+(`MI_02`, so **COM6** in the example above). It usually has the higher COM
+number, but Windows does not guarantee that. This was fixed in **v0.2.1**
+after the previous version returned the REPL console silently. If you're
+on v0.2.0 and see `ping()` return `False` without an error, upgrade.
 
 The trailing port number depends on USB enumeration order and changes
 when you re-plug — don't hard-code it. Prefer `auto_detect_port()`,
@@ -166,10 +166,15 @@ def get_clipboard():           # CF_UNICODETEXT via Win32, no extra deps
     u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
     u32.GetClipboardData.restype = ctypes.c_void_p
     k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
     u32.OpenClipboard(0)
     try:
         h = u32.GetClipboardData(13)
-        return ctypes.c_wchar_p(k32.GlobalLock(h)).value if h else ""
+        if not h:
+            return ""
+        text = ctypes.c_wchar_p(k32.GlobalLock(h)).value
+        k32.GlobalUnlock(h)
+        return text
     finally:
         u32.CloseClipboard()
 
@@ -262,7 +267,7 @@ Ask Claude to call `device.info`. Expected output:
 - `screen.source: "detected"` = auto-detect picked up your true monitor
   resolution. If it's `"unset"`, `_detect_screen()` failed — pass
   `--screen` explicitly to enable click clamping
-- `info.port` should be your **higher-numbered** Pico COM port
+- `info.port` should be the board's data port (`MI_02` in Device Manager)
 
 ## Known Windows-specific behaviors
 
@@ -347,9 +352,9 @@ Recording permission. **Windows has no such gate** — `hid.screenshot`
 (and bare `mss`) capture the real desktop on first call, no prompt, no
 settings toggle. Verified on Windows 11 26100: a full-screen grab of the
 primary 5120×1440 monitor returned a 29.5 MB BGRA buffer with non-black
-content immediately. The capture is the **physical** pixel grid and matches
-`device.info.screen` (see the DPI note below), so no permission flow and no
-scaling conversion are needed in your agent loop.
+content immediately. The capture is the **physical** pixel grid, but what the
+tool returns for a screen this large is scaled down: see
+[Screenshots](usage.md#screenshots) for turning image coordinates into clicks.
 
 ### Non-UTF-8 console code page (cp936) and the stdio transport
 
@@ -378,10 +383,10 @@ maps these directly to screen pixels regardless of the active scaling
 factor (100%, 125%, 150%, 200% ...). `hid.screenshot` (via `mss`) also
 returns the **physical** pixel grid. So:
 
-- `hid.screenshot` resolution always matches `device.info.screen` —
-  no scaling conversion needed in your agent loop
-- `hid.click(x, y)` uses physical pixels — match coordinates you see in
-  the screenshot
+- `hid.click(x, y)` uses physical pixels
+- `hid.screenshot` captures physical pixels, then shrinks anything over 4
+  million of them (5120×1440, 4K). Convert image coordinates before clicking:
+  see [Screenshots](usage.md#screenshots)
 
 What scaling *does* affect: Windows apps that read `GetSystemMetrics`
 without DPI awareness see scaled (logical) coordinates. v0.2.3+ marks
@@ -394,16 +399,14 @@ physical pixels.
 / `SM_CYSCREEN`), not the virtual screen bounding box across all
 monitors. The reason: `hid.screenshot` defaults to capturing the
 primary monitor via `mss.monitors[1]`, so the clamp rectangle and the
-screenshot share the same coordinate space — your agent can look at a
-screenshot, pick a pixel, and click it without coordinate-system
-translation.
+screenshot cover the same area.
 
 If you want clicks to reach a secondary monitor, pass `--screen WxH`
 explicitly with the bounding-box dimensions (e.g. `--screen 7680x1440`
-for two 4K monitors side-by-side at 1440p) and use `hid.screenshot
---region` to capture the specific monitor you care about. The HID
-device itself moves the OS cursor freely across all attached
-monitors regardless of the clamp rectangle.
+for a 5120×1440 monitor with a 2560×1440 one to its right), and pass
+`region: [x1, y1, x2, y2]` to the `hid.screenshot` tool to capture the
+monitor you care about. The HID device itself moves the OS cursor freely
+across all attached monitors regardless of the clamp rectangle.
 
 ## Troubleshooting
 
@@ -426,9 +429,8 @@ monitors regardless of the clamp rectangle.
 | | Verified on | Notes |
 |---|---|---|
 | Windows 11 (x64) | 26100, Python 3.13.12 (uv), Pico 2 RP2350 | ✅ Full e2e: dual-CDC detect → `COM6` → `ping` → `type`/`ctrl+a`/`ctrl+c` clipboard round-trip → Chinese paste → `hid.screenshot`; MCP server `device.info` reports `screen 5120×1440 source=detected`. IME-mangling vs English vs paste all characterised on a cp936 console |
-| Windows 10 1809+ | _not yet tested_ | Same code paths — should work |
-| Windows 10 pre-1809 | unsupported | `SetProcessDpiAwareness(2)` (per-monitor v2) needs 1809+. v1 fallback works on older |
+| Windows 10 | _not yet tested_ | Same code paths — should work |
 | Pico 2 (RP2350) | Yes | VID `0x2E8A`, PID `0x000B` enumerated correctly |
-| ESP32-S3 | Windows 11, YD-ESP32-S3 N16R8, CircuitPython 10.3.2 | With `--port`: `device.status` connects and reports the absolute pointer. Clicks and typing not checked yet |
+| ESP32-S3 | Windows 11, YD-ESP32-S3 N16R8, CircuitPython 10.3.2 | With `--port`: moves, clicks, wheel, drag, typing and key combinations checked with real input; `device.status` reports the absolute pointer |
 | Claude Code VS Code extension 2.1.x | 2.1.143 verified | Earlier versions may have different MCP loading semantics |
 | Claude Desktop (Windows) | _not yet tested_ | Reads config from `%APPDATA%\Claude\claude_desktop_config.json` — same `mcpServers` shape |

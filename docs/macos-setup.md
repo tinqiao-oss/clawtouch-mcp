@@ -135,7 +135,7 @@ from clawtouch_mcp.bridge import SerialHidBridge, auto_detect_port
 async def main():
     b = SerialHidBridge(auto_detect_port(), timeout=2.0)
     await b.connect()
-    await b.mouse_move(500, 300, relative=False)        # cursor should jump
+    await b.mouse_move(100, 0, relative=True)            # cursor moves right
     subprocess.run(["open", "-a", "TextEdit"])
     await asyncio.sleep(2)
     await b.key_combo(["gui"], "n")                      # cmd+n
@@ -302,8 +302,8 @@ combos:
 | `ping()` returns `False` on v0.2.1+ | Wrong firmware on Pico, or wrong port | Check that the higher-numbered port is open; try `--port` explicitly |
 | `Permission denied: '/dev/cu.usbmodemXXXXX'` | Another process holds the port | `lsof /dev/cu.usbmodemXXXXX` to find it; common culprit is a previous `screen` session |
 | `hid.screenshot` returns black image | Screen Recording permission not granted | See "needs Screen Recording permission" above |
-| `hid.type` produces wrong characters | System input source isn't ABC | Switch to ABC: ⌘+Space then type "ABC" |
-| Cursor doesn't move when calling `mouse_move` | Cursor coordinates clamped to `--screen WxH` | Set `--screen 1920x1080` (or your actual size) when launching |
+| `hid.type` produces wrong characters | System input source isn't ABC | Switch to ABC: ⌃+Space then type "ABC" |
+| `hid.move` / `hid.click` stop short of the target | Coordinates clamped to `--screen WxH` | Leave `--screen` out so the size is detected, or give it in points, not Retina pixels |
 
 ## Compatibility matrix
 
