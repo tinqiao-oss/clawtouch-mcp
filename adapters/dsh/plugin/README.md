@@ -179,7 +179,7 @@ Three things therefore cannot live in it:
 
 ```bash
 dsh plugin --profile <your-profile> add dsh-clawtouch
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'   # HID, capture, window list
+pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'   # HID, capture, window list
 ```
 
 The second line can also be done from the plugin's settings page (below):

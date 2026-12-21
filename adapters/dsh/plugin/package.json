@@ -1,6 +1,6 @@
 {
   "name": "dsh-clawtouch",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Real mouse and keyboard for a DeepSeek Harness agent: describe what to click in words, a model you pick in dsh finds it, a USB HID device clicks it.",
   "type": "module",
   "main": "index.js",

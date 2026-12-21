@@ -2764,7 +2764,7 @@ function installWorld({ pip = [0], venv = 'none', verify = {}, marker = true, lo
     // the probe, for health and for verification
     const installed = files.has(`${root}/venv/bin/clawtouch-mcp`)
     return probeAnswer({ version: [3, 12, 0], executable: `${root}/venv/bin/python`, invenv: true,
-      mcp: installed ? '0.6.1' : null, mss: installed, ...verify })
+      mcp: installed ? inst.MCP_VERSION : null, mss: installed, ...verify })
   }
   const fs = {
     exists: (p) => files.has(p),
