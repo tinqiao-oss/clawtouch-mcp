@@ -120,6 +120,16 @@ class TestFakeCursorHookGating:
         assert get_cursor_position() == (111, 222)
 
 
+def test_a_library_is_looked_up_until_it_is_found(monkeypatch):
+    """On Linux each lookup starts an ldconfig process; a glide reads the
+    cursor up to a hundred times."""
+    answers = [None, "libX11.so.6"]
+    monkeypatch.setattr(cursor, "_libraries", {})
+    monkeypatch.setattr(
+        cursor.ctypes.util, "find_library", lambda name: answers.pop(0))
+    assert [cursor._find_library("X11") for _ in range(4)] == [None] + ["libX11.so.6"] * 3
+
+
 class TestAvailabilityHint:
     def test_returns_non_empty_string(self):
         # The hint goes into the error payload that agents see, so it

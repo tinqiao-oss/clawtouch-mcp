@@ -7,6 +7,63 @@ versions adhere to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed — glides and drags ran past the target and took twice the time
+
+`hid.drag`, and `hid.move` / `hid.click` / `hid.hover` with `move_ms`, make the
+move in small steps. Windows amplified each of them: measured, an 840 px drag
+went 171 px past its target and came back before letting go. And a 400 ms glide
+took about 800.
+
+- Where a plain move uses the absolute pointer (firmware 1.2+, Windows, start
+  and target on the primary monitor), every step of a glide does too, also while
+  a button is held. A plain move with a button held stays relative: made in one
+  jump, it cancelled a web page's drag-and-drop.
+- Elsewhere a glide stops at the target, or where the next step would pass it,
+  and the position is corrected as before.
+- A drag to a position stays there for a tenth of a second before it lets go
+  (in a `hid.batch`, too, unless the move has a `delay_ms`). Now that it gets
+  there directly, the button would otherwise go up so soon that a web page often
+  has not accepted the drop yet, and does not get it. Measured with Chrome 159
+  and a 24 px target: 20 ms are not always enough, 40 are. A `relative=true`
+  drag still lets go at once.
+- The steps follow the clock. Where the system sleeps longer than asked, as
+  Windows does, a glide makes fewer and longer steps instead of taking longer.
+  `relative=true` glides keep all their steps, because nothing corrects them
+  afterwards; late steps go out without a pause.
+
+### Fixed — clicks beside the target on a busy computer
+
+While the computer was too busy to move the cursor, the server kept sending
+steps, and then the same correction up to ten times. All of it landed at once,
+sometimes after the cursor had been read as being on the target.
+
+- The server now gives what it sent up to about half a second to show before it
+  sends more or clicks, and once the cursor moves, waits until it stands still.
+- A correction that does not show by then is sent once more (an app may have
+  swallowed it) and given half as long. One of a few px can take another try:
+  it may be too small for a very slow pointer. After that the move is reported
+  as failed and nothing is clicked.
+- For a cursor that does not move at all, `iters` in the result is therefore
+  usually 2 or 3 instead of 10, and the answer takes about a second instead of
+  a third of one.
+- The absolute pointer gets the same half second. Before, one busy moment
+  turned it off until the server was restarted.
+- A drag cannot stop half-way: when the computer hangs for more than a second or
+  so, it still lets go where the cursor is, and is reported as failed.
+
+### Fixed — found along the way
+
+- In a `hid.batch`, a click right after a `relative=true` glide could land
+  beside its target, because the last steps of that glide were still on their
+  way. The click now waits for them.
+- A `hid.batch` that is cancelled after it pressed a button (Ctrl+C in the
+  server's terminal) lets go of it, as `hid.drag` did already.
+- The tenth and last correction of a move is checked as well. Before, the move
+  was reported as failed even when that one reached the target.
+- Where the system moves the cursor exactly twice as far as told, a move of 6 to
+  11 px kept jumping over the target and was reported as failed.
+- On Linux every cursor query started an `ldconfig` process.
+
 ### Docs — a shorter README
 
 The READMEs (English and Chinese) now cover what the server is, how to set it
