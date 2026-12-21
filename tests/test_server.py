@@ -15,13 +15,11 @@ import json
 
 import pytest
 
-import clawtouch_mcp.server as ctmcp
 from clawtouch_mcp.server import (
     MAX_TYPE_LEN,
     ClawTouchMcpServer,
     MockBridge,
     ServerConfig,
-    _read_framed,
 )
 
 
@@ -145,27 +143,6 @@ class TestDispatch:
 
 
 class TestStdioFraming:
-    def test_read_framed_rejects_short_body(self, monkeypatch):
-        # A peer that advertises Content-Length larger than the bytes it
-        # sends, then closes, makes _read_exact return a SHORT buffer. If that
-        # prefix is coincidentally valid JSON it must NOT be parsed as a whole
-        # message — _read_framed raises ValueError (→ -32700, session alive).
-        async def fake_read_exact(n):
-            return b'{"jsonrpc":"2.0","id":1,"method":"ping"}'  # 40 bytes
-        monkeypatch.setattr(ctmcp, "_read_exact", fake_read_exact)
-        with pytest.raises(ValueError, match="short frame"):
-            _run(_read_framed(200))  # claim far more than the 40 bytes sent
-
-    def test_read_framed_accepts_exact_body(self, monkeypatch):
-        body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
-
-        async def fake_read_exact(n):
-            assert n == len(body)
-            return body
-        monkeypatch.setattr(ctmcp, "_read_exact", fake_read_exact)
-        msg = _run(_read_framed(len(body)))
-        assert msg["method"] == "ping"
-
     def test_unknown_tool_returns_iserror_content(self, server):
         # MCP spec compliance: tool-level errors (including "unknown
         # tool") must come back as `result.content + isError:true`,
@@ -244,13 +221,14 @@ class TestKeyShortcut:
 
     def test_literal_plus_is_not_split(self, server):
         """If the prefix isn't all modifiers, treat the whole string as
-        the key name (firmware will reject if unknown, but we don't
-        eat the '+')."""
-        _run(server.dispatch({
+        the key name (refused as unknown before anything is sent, but we
+        don't eat the '+')."""
+        result = _run(server.dispatch({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "hid.key", "arguments": {"key": "foo+bar"}},
         }))
-        assert self._last_key_call(server) == {"modifiers": [], "key": "foo+bar"}
+        assert "'foo+bar'" in result["result"]["content"][0]["text"]
+        assert not [c for c in server.bridge._calls if c[0] == "key"]
 
     def test_case_insensitive_modifier_prefix(self, server):
         _run(server.dispatch({

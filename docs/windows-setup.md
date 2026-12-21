@@ -315,7 +315,10 @@ recommend: never type
 non-ASCII char-by-char; put the text on the clipboard and paste it, which
 bypasses the IME composition buffer entirely. Verified to deliver the exact
 string — Chinese, fullwidth punctuation, em-dash and emoji — **regardless of
-IME mode**:
+IME mode**. Through the MCP server, `hid.type` with `method="paste"` does it
+for you, ASCII under Pinyin's 中文 mode included (see
+[Typing](usage.md#typing)). Driving the bridge from your own code, do it by
+hand:
 
 ```powershell
 Set-Clipboard '你好，ClawTouch 上线了！— emoji 🐾'   # or:  '...' | clip
@@ -323,9 +326,9 @@ Set-Clipboard '你好，ClawTouch 上线了！— emoji 🐾'   # or:  '...' | c
 
 then send the paste shortcut over HID: `bridge.key_combo(["ctrl"], "v")`.
 
-Caveats: paste **overwrites the host clipboard** (save & restore it if the
-user might be mid-copy — same shared-resource care as the self-interrupt
-footgun above), and the target field must accept a paste. `hid.key`
+Caveats: paste **overwrites the host clipboard**. Putting the old content
+back afterwards is risky: a target that reads the clipboard late pastes
+whatever is there by then. The target field must accept a paste. `hid.key`
 shortcuts (`ctrl+c`, `alt+tab`, …) send named keycodes that bypass the IME
 composition buffer and are unaffected by the input mode.
 
@@ -370,10 +373,8 @@ UTF-8 MCP client failed to decode it:
 UnicodeDecodeError: 'utf-8' codec can't decode byte 0xa1 in position ...
 ```
 
-…and the session never established. The framed (Content-Length) transport
-the VS Code extension uses was unaffected; the symptom only bit
-newline-delimited clients on a GBK console. Current builds write UTF-8 bytes
-on both transports. If you must run an older build, launch with
+…and the session never established. Current builds always write UTF-8
+bytes. If you must run an older build, launch with
 `PYTHONUTF8=1` (or `PYTHONIOENCODING=utf-8`) to force a UTF-8 stdout.
 
 ### Display scaling (DPI) does not affect HID coordinates
@@ -419,7 +420,7 @@ across all attached monitors regardless of the clamp rectangle.
 | `ping()` returns `False` on v0.2.0 | Old dual-CDC detection bug | Upgrade to v0.2.1+ |
 | `hid.click` does nothing past x=1920 or y=1080 | `--screen 1920x1080` clamping a larger screen | Remove `--screen` from args (let v0.2.3+ auto-detect), or pass your real resolution |
 | `device.info` returns `screen.source: "unset"` | Auto-detect failed on this machine | Pass `--screen WxH` explicitly. Open an issue with your Windows version |
-| `hid.type` produces wrong characters / Chinese / dropped spaces | An IME (Microsoft Pinyin) is in 中文 mode | Switch to "ENG" (`Win+Space`, or tap `Shift` in Pinyin), or paste instead of type — see the input-method section |
+| `hid.type` produces wrong characters / Chinese / dropped spaces | An IME (Microsoft Pinyin) is in 中文 mode | Switch to "ENG" (`Win+Space`, or tap `Shift` in Pinyin), or pass `method="paste"` to `hid.type` — see the input-method section |
 | `auto_detect_port()` returns `None` **and** a `RP2350` drive is mounted | Board is in BOOTSEL (`PID_000F`), no CDC port | Replug without holding BOOTSEL — see "watch for BOOTSEL mode" |
 | Client fails with `UnicodeDecodeError: ... byte 0xa1` on connect | Old build emitting GBK on a cp936 console | Update; or launch with `PYTHONUTF8=1` — see the cp936 note |
 | `Permission denied: 'COM6'` | Another process holds the port | Check Device Manager — close any PuTTY/serial-terminal session, or unplug/replug the Pico |

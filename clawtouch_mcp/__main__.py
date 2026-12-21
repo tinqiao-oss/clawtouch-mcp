@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import sys
 
 from . import __version__
@@ -15,7 +16,7 @@ from .server import ClawTouchMcpServer, ServerConfig, run_stdio
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="clawtouch-mcp",
-        description="MCP stdio server exposing HID tools backed by a Pico 2 board.",
+        description="MCP stdio server for USB HID input on Raspberry Pi Pico 2 or ESP32-S3.",
     )
     parser.add_argument("--port", help="Serial port, e.g. COM7 or /dev/ttyACM0. If "
                                        "omitted, or if it cannot be opened, a "
@@ -42,7 +43,7 @@ def main() -> int:
     parser.add_argument("--idle-close-after", type=float, default=30.0,
                         help="Release the COM port after this many seconds with "
                              "no tool call (default 30; 0 disables). Lets other "
-                             "processes (e.g. ClawTouch desktop) acquire the same "
+                             "processes (another MCP client) acquire the same "
                              "board without manual kill. Next tool call lazy-"
                              "reconnects (~50-200ms overhead).")
     parser.add_argument("--no-abs-pointer", action="store_true",
@@ -67,10 +68,11 @@ def main() -> int:
 
     # --ops-per-sec: 0 or negative would brick every tool call. Was
     # silent before — server accepted initialize / tools/list then
-    # rejected every tools/call with "rate limit exceeded".
-    if args.ops_per_sec <= 0:
+    # rejected every tools/call with "rate limit exceeded". nan and inf
+    # would switch the limit off (no count is >= nan).
+    if not math.isfinite(args.ops_per_sec) or args.ops_per_sec <= 0:
         parser.error(
-            f"--ops-per-sec must be positive (got {args.ops_per_sec})"
+            f"--ops-per-sec must be a positive number (got {args.ops_per_sec})"
         )
 
     cfg = ServerConfig(

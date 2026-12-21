@@ -40,7 +40,7 @@ computer_click({ target: "那个蓝色的发送按钮" })
 ### 2. Python 端 `clawtouch-mcp` (必须)
 
 ```bash
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'
+pip install 'clawtouch-mcp[screenshot,window]>=0.7.0'
 ```
 
 也可以不敲命令：电脑上有 Python 3.10 或更新版本的话,装好插件后打开它的设置页,点「安装」,
@@ -61,7 +61,7 @@ pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'
 ## 安装
 
 ```bash
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'
+pip install 'clawtouch-mcp[screenshot,window]>=0.7.0'
 dsh plugin --profile <你的 profile> add dsh-clawtouch
 ```
 
@@ -267,7 +267,9 @@ Linux 没有窗口列表,只能截整个桌面 —— 实测在多显示器下�
 - **打字走美式键盘布局,一个字符按一个键。** 中文、emoji、弯引号在这个布局上
   没有对应的键,`computer_type` 遇到这类文字会在点击和打字之前整段拒绝,不会
   打到一半才停。开着中文输入法时,打出的字母可能变成候选词、标点变成全角,
-  打完要核对。
+  打完要核对。Windows 上加 `method: "paste"` 就改走剪贴板粘贴,中文也能输入,
+  但会替换掉剪贴板原来的内容;这需要能粘贴的 clawtouch-mcp 版本,插件在点击之前
+  会先检查。
 - **`dryRun: true`** 只定位、报告坐标,什么都不按 —— 连把后台窗口抬到前面的那一下
   标题栏点击也不点,所以被挡住的窗口会直接拒绝。新机器上先用它跑一遍,不插板子
   也能用。

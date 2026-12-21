@@ -7,6 +7,140 @@ versions adhere to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-21 — Windows paste, key release and pointer fixes · dsh-clawtouch 0.5.0
+
+### Added — `hid.type` can paste the text it cannot type (Windows)
+
+`hid.type` presses one key per character on a US layout, so it refuses Chinese,
+emoji and curly quotes, and a Chinese input method mangles even the letters it
+can type. With `method="paste"` the server puts the text on the clipboard and
+the board presses Ctrl+V. The default stays `"keys"`: a paste replaces what was
+on the clipboard, so an agent has to ask for it. The refusal of such text now
+says so.
+
+- The clipboard is not put back afterwards: a target that reads it late would
+  paste the old content instead.
+- Before writing the clipboard, the server checks that a board answers and that
+  it runs where the board's keys go: the Windows session on the physical
+  console, its interactive window station and the desktop that has the
+  keyboard. Started over SSH, as a service, or in a Remote Desktop or another
+  user's session, it does not, and Ctrl+V would paste whatever was copied last.
+  A locked screen is refused too, and so is a UAC prompt on the secure desktop
+  (the Windows default).
+- Ctrl+V goes out only while the clipboard still holds exactly the text. The
+  result says what the clipboard holds (`"clipboard"`: `"replaced"`, or
+  `"unknown"` once another program may have changed it). If the board does not
+  confirm the Ctrl+V, or another program changes the clipboard around the
+  paste, a `warning` says the field may hold something else, or nothing.
+- Control characters are left out as when typing, and so are the Unicode line
+  and paragraph separators. The text stays out of Windows clipboard history and
+  cloud sync (when that cannot be arranged, the text is not written), and out
+  of the log.
+- Not available inside `hid.batch`, which would go straight on to its next
+  action (often Enter) with nobody checking what was pasted: a batch that asks
+  for a paste is refused before any of its actions runs.
+- Windows only so far. macOS and Linux need other checks against the same
+  hazard, not yet verified; there, put the text on the clipboard yourself.
+
+### Changed — shorter tool descriptions
+
+`tools/list` is about 40% shorter than in 0.6.2 (19.3k → 11.7k characters
+with screenshots on, measured as UTF-8 JSON). The descriptions explain how
+to use each tool and leave out implementation details. The `initialize`
+instructions name the ESP32-S3 board too.
+
+### Removed
+
+- Content-Length framing on stdio. MCP's stdio transport is one JSON message
+  per line, which is what clients send; the server now reads only that.
+- The warning logged the first time `cmd+q` or `alt+f4` was sent. It went to
+  the server's log, which the agent does not see. INTEGRATIONS.md still
+  describes the hazard.
+- Five exception classes in `bridge.py` (`BridgeError` and its subclasses) that
+  nothing raised.
+
+### Fixed — a relative move right before an absolute click
+
+In a batch, a `relative` move followed by an absolute `click` could click where
+the relative move put the pointer, and report success: the click read the
+pointer before the move had shown. The absolute move now waits for any relative
+move to show, as it already did after a glide.
+
+### Fixed — keys and buttons left held
+
+- `hid.key_press("shift")`, which the tool description suggests for
+  shift-clicking, was refused as an unknown key. A modifier on its own now
+  presses just that modifier, and `hid.key("win")` taps it.
+- While keys pressed with `hid.key_press` are down, `hid.type` is refused (both
+  methods, and the batch `type` op): with Ctrl held, typed letters are
+  shortcuts, and a paste is no longer Ctrl+V. `hid.key_release` with no key
+  releases everything.
+- When the server exits, it tries to release buttons and keys still held.
+  While something is held, the port is not closed for being idle.
+- A press made while no board could be reached no longer counts as held: once
+  the board was back, typing was refused and the port was never let go.
+- `hid.drag` and `hid.hold_key` now press inside the guard that releases, so a
+  failed press still triggers a release attempt. A drag whose
+  press is not acknowledged stops at the start point (`"stage": "press"`), and
+  such a `hid.hold_key` lets go at once instead of waiting out `duration_ms`.
+- `hid.key_release` and `hid.mouse_button_up` are no longer rate-limited, as
+  `hid.release_all` was not: a release right after a burst of calls was
+  refused.
+- `hid.batch` tries to release held inputs at the end of a failed batch,
+  including keys and buttons held by an earlier call.
+
+### Fixed — arguments
+
+- `relative`, `double`, `stop_on_error`, `markers` and `include_offscreen` took
+  the string `"false"` as true. Anything but `true`, `false` or no value is now
+  refused before anything is sent. A `text` that is not a string is refused
+  too: null typed the word `None`.
+- `hid.drag` with `move_ms: 0` glided for 300 ms; 0 is now the fastest glide.
+  A drag end clamped to the screen is reported (`from_clamped` / `to_clamped`
+  and a `hint`), as a click's is.
+- `--ops-per-sec nan` or `inf` turned the rate limit off; both are refused.
+
+### Fixed — screenshots and windows
+
+- A full-screen `hid.screenshot` captured the first monitor the OS listed. That
+  is not always the primary monitor, where click coordinates start.
+- The tool description now gives `capture_rect[:2] + image point / image_scale`
+  for turning an image point into a click point. It holds for regions and
+  `max_width` too; `scale_x` / `scale_y` hold only for full-screen captures.
+- Faster: Pillow decodes the screen's BGRA directly (93 → 43 ms at 5120×1440),
+  and PNG is encoded without `optimize`, which took four times as long.
+- Without Pillow, a very wide, thin capture could come back wider than
+  `max_width`, and the scales were off by up to one sampling step. Scales now
+  carry 8 decimals.
+- Calibration `markers` on an image too small for two (under 68 px a side) are
+  refused; they used to be drawn on the same spot.
+- `screen.windows` on Windows reported a failed enumeration as an empty desktop.
+
+### Fixed — serial and stdio
+
+- An old serial error was attached to later, unrelated failures, and could stop
+  a `hid.batch` even with `stop_on_error: false`. A call now reports only its
+  own.
+- A reply frame claiming more than the protocol's 1024-byte payload is refused
+  at once, instead of waiting out the timeout. Firmware error text is read as
+  UTF-8.
+- A request id with a lone surrogate (`"\ud800"`) ended the session when its
+  reply was written; the reply now escapes it.
+
+### dsh-clawtouch 0.5.0 — `computer_type` can paste (Windows)
+
+The installer now installs `clawtouch-mcp` 0.7.0. For a manual installation,
+use 0.7.0 or later.
+
+`computer_type` takes `method`, `"keys"` (the default) or `"paste"`, and passes
+it on to `hid.type`. A paste is refused before the target click when the
+computer is not Windows, or when the clawtouch-mcp in use cannot paste: an
+older one would type the text key by key instead. The result says the
+clipboard holds the text only when the server says so, and says Ctrl+V was
+pressed rather than that the field took the text. An error cut to 300
+characters now keeps the server's `warning` whole, for every tool. When text
+cannot be typed key by key, the refusal suggests `method: "paste"` on Windows.
+
 ## [0.6.2] — 2026-12-21 — drags and glides that overshot · clicks beside the target on a busy computer · dsh-clawtouch 0.4.0–0.4.3
 
 ### Fixed — glides and drags ran past the target and took twice the time
@@ -1593,8 +1727,8 @@ Recalibration (host-side only — wire protocol and firmware unchanged):
   `MOVE_MAX_ITERS - 1`). The slide earns no smaller budget.
 - **`MOVE_TOLERANCE` 3 → 5 px.** 3 px sat right on macOS's ±2 px cursor-
   report quantization band, so the loop could oscillate at 3-4 px and never
-  *terminate* as converged. 5 px is comfortably above the jitter floor and
-  still far inside any clickable target (smallest common UI ~16 px). The
+  *terminate* as converged. A 5 px tolerance covers that variation and
+  is still well within any clickable target (smallest common UI ~16 px). The
   observed 4-7 px near-misses now converge and click via the normal path —
   i.e. "close enough to click" is expressed as what counts as on-target,
   not a fail-open path that would weaken the 0.3.1 no-false-success contract.
@@ -2810,7 +2944,8 @@ under the working name `openclaw-mcp` but were never published. The
   for this OSS release.
 - No multi-touch HID profile yet — only mouse and keyboard.
 
-[Unreleased]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.5.2...v0.6.0

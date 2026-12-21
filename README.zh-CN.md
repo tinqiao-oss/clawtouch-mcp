@@ -75,7 +75,7 @@
 | 屏幕（可选） | `hid.screenshot` `screen.windows` |
 
 - 坐标是屏幕像素（Retina 屏的 Mac 上是点）。读不到光标位置时，比如在 Wayland 上，调用会报错，不会乱点。
-- `hid.type` 只能打 ASCII 字符。中文、emoji、弯引号请先放进剪贴板，再粘贴。
+- `hid.type` 默认一个键一个键地打，只能打 ASCII 字符。中文、emoji、弯引号请加 `method="paste"`（目前只支持 Windows）：server 把文字放进剪贴板（会替换掉原来的内容），再由板子按 Ctrl+V。其他系统请自己放进剪贴板再粘贴。
 - 板子操作的是它插着的那台电脑，所以 server 也跑在那里。agent 可以在[另一台机器](docs/usage.zh-CN.md#agent-在另一台机器上)上。
 
 每个工具的细节、移动和点击的原理、怎么自己写循环，见[使用详解](docs/usage.zh-CN.md)。

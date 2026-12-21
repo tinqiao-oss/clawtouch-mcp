@@ -10,9 +10,8 @@
  * Owning the process is what makes "one tool call in, one text answer
  * out" possible.
  *
- * Framing is newline-delimited JSON — clawtouch-mcp's stdio loop reads a
- * line at a time and only switches to Content-Length framing if the first
- * message asks for it.
+ * Framing is newline-delimited JSON, one message per line, as MCP defines
+ * for stdio.
  *
  * The child is kept UNREFERENCED while idle. A piped child process and its
  * three stdio streams each hold a handle that keeps Node's event loop

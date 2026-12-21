@@ -12,8 +12,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clawtouch-mcp"
-version = "0.6.2"
-description = "MCP stdio server exposing HID mouse/keyboard tools backed by ClawTouch Pico hardware."
+version = "0.7.0"
+description = "MCP stdio server for USB HID keyboard and mouse input with ClawTouch firmware on Raspberry Pi Pico 2 or ESP32-S3."
 readme = "README.md"
 # PEP 639 SPDX expression form (modern packaging). Avoid the deprecated
 # `license = { text = "MIT" }` table form and the legacy

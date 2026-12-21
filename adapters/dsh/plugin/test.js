@@ -1366,6 +1366,13 @@ test('the refusal says nothing happened and names what to fix', () => {
   assert.match(untypableMessage([...'一二三四五六七八九十']), /and 2 more/)
 })
 
+test('the refusal offers a paste only where one can happen', () => {
+  assert.match(untypableMessage(['你'], 'win32'), /method "paste"/)
+  const elsewhere = untypableMessage(['你'], 'darwin')
+  assert.doesNotMatch(elsewhere, /method "paste"/)
+  assert.match(elsewhere, /only supported on Windows/)
+})
+
 // ── a server with no device, and a dry run, never read as a press ───────
 //
 // `clawtouch-mcp --mock` answers every action `ok` — `clicked: true`
@@ -1613,6 +1620,122 @@ await asyncTest('computer_type in a dry run says so and sends nothing', async ()
   const out = await typeText(deps, { text: 'hello' })
   assert.equal(out.summary, 'would type 5 characters — nothing was pressed: dryRun is on')
   assert.equal(calls.length, 0)
+})
+
+// ── method "paste" ───────────────────────────────────────────────────────
+
+const PASTE_TOOLS = [{
+  name: 'hid.type',
+  inputSchema: { properties: { text: {}, method: { enum: ['keys', 'paste'] } } },
+}]
+
+/** handlerWith, plus the tool list the server announced at start. */
+function pasteHandler(replies, config = {}, tools = PASTE_TOOLS) {
+  const { deps, calls } = handlerWith(replies, config)
+  deps.locator.mcp.tools = tools
+  deps.locator.mcp.start = async () => {}
+  return { deps, calls }
+}
+
+await asyncTest('computer_type method "paste" sends the method and counts characters, not UTF-16 units',
+  async () => {
+    const { deps, calls } = pasteHandler({
+      'device.info': REAL_INFO,
+      'hid.type': { json: { ok: true, chars: 3, method: 'paste', clipboard: 'replaced' } },
+    })
+    const out = await typeText(deps, { text: '你好🐾', method: 'paste' }, undefined, 'win32')
+    // '你好🐾'.length is 4: counted that way, one character would be reported
+    // as a control character left out.
+    assert.equal(out.summary, 'pressed Ctrl+V to paste 3 characters; the clipboard now '
+      + 'holds this text. Check the field on a screenshot before pressing Enter')
+    assert.deepEqual(calls.map((c) => c.name), ['device.info', 'hid.type'])
+    assert.deepEqual(calls[1].args, { text: '你好🐾', method: 'paste' })
+  })
+
+await asyncTest('computer_type method "paste" passes on the server warning', async () => {
+  const warning = 'another program changed the clipboard around the paste'
+  const { deps } = pasteHandler({
+    'device.info': REAL_INFO,
+    'hid.type': { json: { ok: true, chars: 2, method: 'paste', clipboard: 'unknown', warning } },
+  })
+  const out = await typeText(deps, { text: '你好', method: 'paste' }, undefined, 'win32')
+  assert.equal(out.summary, `pressed Ctrl+V to paste 2 characters; ${warning}`)
+})
+
+await asyncTest('computer_type method "paste" keeps the server warning when the error is long',
+  async () => {
+    const payload = {
+      ok: false, chars: 0, method: 'paste', clipboard: 'unknown', unconfirmed_chars: 2,
+      error: `the Ctrl+V failed: OSError: ${'x'.repeat(200)}`,
+      warning: 'the board did not confirm the Ctrl+V, so the text may or may not be in '
+        + 'the field: check it on a screenshot before retrying or pressing Enter',
+    }
+    const { deps } = pasteHandler({
+      'device.info': REAL_INFO,
+      'hid.type': { json: payload, text: JSON.stringify(payload), images: [], isError: true },
+    })
+    await assert.rejects(
+      () => typeText(deps, { text: '你好', method: 'paste' }, undefined, 'win32'),
+      (err) => err.message.startsWith('hid.type failed: {')
+        && err.message.endsWith(` … warning: ${payload.warning}`))
+  })
+
+await asyncTest('computer_type method "paste" of control characters only claims no clipboard',
+  async () => {
+    const { deps } = pasteHandler({
+      'device.info': REAL_INFO,
+      'hid.type': { json: { ok: true, chars: 0, method: 'paste', clipboard: 'unchanged' } },
+    })
+    const out = await typeText(deps, { text: '\n\t', method: 'paste' }, undefined, 'win32')
+    assert.match(out.summary, /^pasted nothing \(2 control characters/)
+    assert.doesNotMatch(out.summary, /clipboard now holds|screenshot/)
+  })
+
+await asyncTest('computer_type method "paste" on a server that cannot paste refuses before any call',
+  async () => {
+    // An older server ignores `method` and would type the text key by key.
+    const old = [{ name: 'hid.type', inputSchema: { properties: { text: {} } } }]
+    const { deps, calls } = pasteHandler({}, {}, old)
+    await assert.rejects(
+      () => typeText(deps, { text: '你好', method: 'paste', target: 'the message box' },
+        undefined, 'win32'),
+      (err) => err instanceof LocateError
+        && /^nothing was typed or clicked: this clawtouch-mcp cannot paste/.test(err.message))
+    assert.equal(calls.length, 0)
+  })
+
+await asyncTest('computer_type method "paste" off Windows refuses before any call', async () => {
+  const { deps, calls } = pasteHandler({})
+  await assert.rejects(
+    () => typeText(deps, { text: '你好', method: 'paste', target: 'the box' }, undefined, 'darwin'),
+    (err) => err instanceof LocateError && /only supported on Windows/.test(err.message))
+  assert.equal(calls.length, 0)
+})
+
+await asyncTest('computer_type refuses an unknown method before any call', async () => {
+  const { deps, calls } = pasteHandler({})
+  await assert.rejects(
+    () => typeText(deps, { text: 'hi', method: 'clipboard' }, undefined, 'win32'),
+    (err) => err instanceof LocateError && /method must be "keys" or "paste"/.test(err.message))
+  assert.equal(calls.length, 0)
+})
+
+await asyncTest('computer_type method "paste" in a dry run says so and sends nothing', async () => {
+  const { deps, calls } = pasteHandler({}, { dryRun: true })
+  const out = await typeText(deps, { text: '你好', method: 'paste' }, undefined, 'win32')
+  assert.equal(out.summary, 'would paste 2 characters — nothing was pressed: dryRun is on')
+  assert.equal(calls.length, 0)
+})
+
+await asyncTest('computer_type method "paste" on a --mock server says nothing was pasted', async () => {
+  const { deps } = pasteHandler({
+    'device.info': MOCK_INFO,
+    'hid.type': { json: { ok: true, chars: 2, method: 'paste', clipboard: 'replaced' } },
+  })
+  const out = await typeText(deps, { text: '你好', method: 'paste' }, undefined, 'win32')
+  assert.match(out.summary,
+    /^would paste 2 characters — nothing was pressed: clawtouch-mcp is running with --mock/)
+  assert.doesNotMatch(out.summary, /clipboard now holds/)
 })
 
 await asyncTest('computer_key: a mock says nothing was pressed, a device says pressed',

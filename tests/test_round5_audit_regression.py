@@ -6,11 +6,9 @@ Round 5 (2026-05-26) fixed five Python-side issues spotted by a multi-agent
 deep audit that round 4 missed. Each fix here gets a dedicated test so the
 behaviour can't silently regress later:
 
-1. ``_read_framed`` rejects bogus Content-Length values (negative, zero,
-   or above ``MAX_FRAME_LEN``) instead of trying to read them.
-2. ``SerialHidBridge.connect()`` resets ``_seq`` to 0 on every (re)connect
+1. ``SerialHidBridge.connect()`` resets ``_seq`` to 0 on every (re)connect
    so stale-ACK defences see a clean counter after a USB unplug/replug.
-3. ``_idle_watch`` catches generic exceptions, logs them, and clears the
+2. ``_idle_watch`` catches generic exceptions, logs them, and clears the
    task slot so the next tool call can restart the watcher instead of
    silently holding the serial port forever.
 
@@ -25,57 +23,15 @@ from __future__ import annotations
 import asyncio
 import logging
 
-import pytest
-
 from clawtouch_mcp import server as srv_mod
 from clawtouch_mcp.bridge import SerialHidBridge
 from clawtouch_mcp.server import (
-    MAX_FRAME_LEN,
     ClawTouchMcpServer,
     ServerConfig,
-    _read_framed,
 )
 
 
-# ── 1. Content-Length bounds ──
-
-class TestReadFramedRejectsBogusLength:
-    """``_read_framed`` should ValueError before allocating on bad lengths.
-
-    The error propagates up to ``run_stdio``'s parse-error handler, which
-    emits a JSON-RPC -32700 and keeps the session alive.
-    """
-
-    def test_negative_length_raises(self):
-        with pytest.raises(ValueError, match="invalid Content-Length"):
-            asyncio.run(_read_framed(-1))
-
-    def test_zero_length_raises(self):
-        with pytest.raises(ValueError, match="invalid Content-Length"):
-            asyncio.run(_read_framed(0))
-
-    def test_length_at_cap_is_rejected(self):
-        # MAX_FRAME_LEN + 1 must be rejected. We don't actually want to
-        # allocate MAX_FRAME_LEN bytes in a unit test, so we test the
-        # cap directly.
-        with pytest.raises(ValueError, match="exceeds MAX_FRAME_LEN"):
-            asyncio.run(_read_framed(MAX_FRAME_LEN + 1))
-
-    def test_huge_length_is_rejected_fast(self):
-        # The whole point of the cap is that a malicious Content-Length
-        # header doesn't get to trigger a multi-GB allocation. Sanity-
-        # check that the rejection is immediate (well under a second)
-        # for an absurd value.
-        import time
-        t0 = time.monotonic()
-        with pytest.raises(ValueError):
-            asyncio.run(_read_framed(99_999_999_999_999))
-        assert time.monotonic() - t0 < 0.5, (
-            "MAX_FRAME_LEN guard should reject before any allocation"
-        )
-
-
-# ── 2. Bridge seq reset on reconnect ──
+# ── 1. Bridge seq reset on reconnect ──
 
 class TestBridgeSeqResetOnConnect:
     """``connect()`` must reset ``_seq`` to 0.
@@ -140,7 +96,7 @@ class TestBridgeSeqResetOnConnect:
         assert bridge._next_seq() == 1
 
 
-# ── 3. _idle_watch crash recovery ──
+# ── 2. _idle_watch crash recovery ──
 
 class TestIdleWatchCrashRecovery:
     """``_idle_watch`` must not silently die on unexpected exceptions.

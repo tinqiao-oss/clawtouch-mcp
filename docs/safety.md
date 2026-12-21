@@ -13,7 +13,21 @@
   `hid.key("enter")` and Tab with `hid.key("tab")`. Text containing anything
   outside ASCII (CJK, emoji, curly quotes) is **refused before any of it is
   typed** — the firmware would otherwise stop at the first such character with
-  the text half entered; put that text on the clipboard and paste it instead.
+  the text half entered; paste that text instead (next point).
+* `hid.type` with `method="paste"` (Windows only for now) puts the text on the
+  **clipboard, replacing what was there** (it is not put back), and the board
+  presses Ctrl+V. It drops the same control characters, and the Unicode line
+  and paragraph separators. Before touching the clipboard it **refuses** when
+  no board answers, when the screen is locked, and when this server does not
+  share a clipboard with the desktop the board types into (started over SSH,
+  as a service, or in a Remote Desktop or another user's session): Ctrl+V
+  would then paste whatever was copied last. Ctrl+V goes out only while the
+  clipboard still holds exactly the text, but another program can change it in
+  the moment before the target reads it; when the server notices, the result
+  carries a `warning`. Check a screenshot before pressing Enter. The text is
+  kept out of Windows clipboard history and cloud sync (when that cannot be
+  arranged, the text is not written) and out of the server's log; it is not
+  available inside `hid.batch`.
 * All operations **rate-limited** to `--ops-per-sec` (default 20). This
   counts *tool calls*, not individual HID reports — one call such as
   `hid.drag` or a long `hid.type` emits many reports, so the effective

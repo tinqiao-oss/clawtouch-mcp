@@ -101,8 +101,10 @@ guides cover serial ports, permissions and input methods.
 
 - Coordinates are screen pixels (points on a Retina Mac). If the cursor position
   cannot be read, as on Wayland, the call returns an error instead of guessing.
-- `hid.type` takes plain ASCII. For Chinese, emoji or curly quotes, put the text
-  on the clipboard and paste it.
+- `hid.type` types plain ASCII, key by key. For Chinese, emoji or curly quotes,
+  pass `method="paste"` (Windows for now): the server puts the text on the
+  clipboard, replacing what was there, and the board presses Ctrl+V. Elsewhere,
+  put the text on the clipboard yourself and paste it.
 - The board acts on the computer it is plugged into, so the server runs there.
   The agent can be on
   [another machine](https://github.com/tinqiao-oss/clawtouch-mcp/blob/master/docs/usage.md#agent-on-another-machine).

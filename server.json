@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tinqiao-oss/clawtouch-mcp",
-  "description": "USB-HID keyboard/mouse (Pico 2, open firmware) as MCP tools; --mock runs with no hardware",
+  "description": "USB HID keyboard and mouse on Pico 2 or ESP32-S3 with open firmware. Try --mock without hardware.",
   "repository": {
     "url": "https://github.com/tinqiao-oss/clawtouch-mcp",
     "source": "github"
   },
-  "version": "0.6.2",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "clawtouch-mcp",
-      "version": "0.6.2",
+      "version": "0.7.0",
       "transport": {
         "type": "stdio"
       }

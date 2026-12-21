@@ -522,14 +522,24 @@ function registerTools(ctx, locator, config, log, activity) {
     description:
       'Type text on the real keyboard. Keystrokes go wherever the focus '
       + 'already is — pass `target` to click a field first, which is '
-      + 'almost always what you want. Plain ASCII only: the device types one '
-      + 'key per character on a US layout, so text with Chinese, emoji or '
-      + 'curly quotes is refused before anything is typed.',
+      + 'almost always what you want. By default the device types one key '
+      + 'per character on a US layout, so the text must be plain ASCII: text '
+      + 'with Chinese, emoji or curly quotes is refused before anything is '
+      + 'typed. For such text pass method "paste" (Windows only for now).',
     parameters: {
       text: {
         type: 'string',
         required: true,
-        description: 'The literal text to type, in plain ASCII.',
+        description: 'The literal text to type: plain ASCII, unless method is "paste".',
+      },
+      method: {
+        type: 'string',
+        enum: ['keys', 'paste'],
+        description:
+          '"keys" (default) types key by key. "paste" puts the text on the '
+          + 'clipboard and presses Ctrl+V: any text, and unaffected by a '
+          + 'Chinese input method, but it replaces what was on the clipboard '
+          + 'and the field must accept a paste. Windows only for now.',
       },
       target: {
         type: 'string',
@@ -715,6 +725,10 @@ colour, by the text on it, by what it sits next to.
   text before typing any of it. If a Chinese input method is switched on,
   typed letters can turn into candidates and punctuation into full-width
   forms — check the field before relying on what was typed.
+- On Windows, \`computer_type\` with method "paste" enters any text, and an
+  input method does not get in the way: the text goes on the clipboard,
+  replacing what was there, and Ctrl+V is pressed. Check the field on a
+  screenshot before pressing Enter: it may not accept a paste.
 - A reply that says "would click" or "nothing was pressed" means no input
   happened (a dry run, or a server with no device). Do not carry on as if
   it had.

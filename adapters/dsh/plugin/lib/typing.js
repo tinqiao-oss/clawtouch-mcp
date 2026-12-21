@@ -37,13 +37,22 @@ export function untypableChars(text) {
 const SHOWN = 8
 
 /** The refusal the agent reads — what was wrong and what it can do. */
-export function untypableMessage(chars) {
+export function untypableMessage(chars, platform = process.platform) {
   const shown = chars.slice(0, SHOWN).map((c) => JSON.stringify(c)).join(' ')
   const more = chars.length > SHOWN ? ` and ${chars.length - SHOWN} more` : ''
   return `nothing was typed or clicked: the text contains ${shown}${more}, `
     + 'which a US keyboard layout has no key for. The device types one key '
     + 'per character, so it would have stopped at the first of them with the '
     + 'text half entered. Rewrite those in plain ASCII if the text allows it '
-    + '(straight quotes, "-" for a dash); Chinese and other non-ASCII text '
-    + 'cannot be typed through this device.'
+    + '(straight quotes, "-" for a dash)'
+    + (platform === 'win32'
+      ? ', or call computer_type again with method "paste": it puts the text '
+        + 'on the clipboard and presses Ctrl+V.'
+      : '. Pasting such text is only supported on Windows so far.')
+}
+
+/** Characters as the server counts them (code points), so an emoji is one,
+ *  not the two UTF-16 halves `text.length` would give. */
+export function codePoints(text) {
+  return [...String(text)].length
 }

@@ -8,9 +8,8 @@ first match, which on macOS/Linux/Windows is the console channel
 (REPL) — silently breaking every protocol PING because the REPL
 echoes bytes back instead of executing the framed protocol.
 
-These tests lock the correct behavior: ``is_data_port=True`` is set
-only on the highest-numbered port within each shared-serial group,
-and ``auto_detect_port()`` returns that port.
+The higher USB interface number identifies the data port on each
+board. If interface numbers are unavailable, fall back to port names.
 """
 from __future__ import annotations
 
@@ -72,7 +71,7 @@ class TestSortKey:
 
 
 class TestDualCdcDetection:
-    """The real bug: two ports same serial → highest-numbered is data."""
+    """Without USB interface numbers, use the numeric suffix of the port name."""
 
     def test_macos_dual_cdc_picks_higher_numbered_port(self):
         """macOS exposes Pico's two USB-CDC interfaces as paired ports
