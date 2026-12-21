@@ -24,6 +24,7 @@ prior ``MockBridge.mouse_move`` already seeded it.
 """
 import importlib.util as _ilu
 import math
+import sys
 import time
 from types import SimpleNamespace
 
@@ -143,5 +144,9 @@ def timed_host(monkeypatch):
         monkeypatch.setattr(_server_mod.asyncio, "sleep", host.sleep)
         monkeypatch.setattr(_server_mod, "time", SimpleNamespace(
             perf_counter=lambda: host.now, monotonic=time.monotonic))
+        # Its screen, not that of the machine running the tests.
+        monkeypatch.setattr(_server_mod, "_detect_screen", lambda: (5120, 1440))
+        if host.absolute:
+            monkeypatch.setattr(sys, "platform", "win32")
         return host
     return install

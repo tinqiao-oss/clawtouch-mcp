@@ -442,7 +442,7 @@ def test_another_button_does_not_wait_for_the_dragging_one(
         {"type": "button_up"}], "stop_on_error": False}),
 ])
 def test_no_button_stays_down_when_the_call_is_cancelled(
-        server, timed_host, monkeypatch, tool, args):
+        timed_host, monkeypatch, tool, args):
     """As Ctrl+C does, at any of the waits, the last one included."""
     waits, stop_at = 0, None
 
@@ -454,13 +454,16 @@ def test_no_button_stays_down_when_the_call_is_cancelled(
         await host.sleep(seconds)
 
     def run():
-        nonlocal host, waits
+        """Each time on a new server, which nothing of the last run changed."""
+        nonlocal server, host, waits
         waits = 0
+        server = ClawTouchMcpServer(ServerConfig(
+            screen_w=1920, screen_h=1080, mock=True, ops_per_sec=1e9))
         host = timed_host(server, (100, 100), absolute=True)
         monkeypatch.setattr("clawtouch_mcp.server.asyncio.sleep", sleep)
         return _run(getattr(server, tool)(**args))
 
-    host = None
+    server = host = None
     assert run()["ok"] is True
     held = 0
     for stop_at in range(1, waits + 1):
