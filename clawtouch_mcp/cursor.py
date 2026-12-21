@@ -2,10 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Beijing Tinqiao Technology Co., Ltd.
 """Cross-platform OS cursor position query for absolute-coordinate support.
 
-The ClawTouch HID firmware is a USB Boot Mouse: it can only emit
-**relative** pixel deltas (the USB HID Mouse class itself has no notion
-of absolute coordinates — only a wider HID Digitizer / Tablet PC
-profile would, and we don't ship that). To support an absolute-
+A USB mouse reports **relative** pixel deltas. To support an absolute-
 coordinate API like `hid.click(x=640, y=360)` from the host side, we
 have to:
 
@@ -13,7 +10,9 @@ have to:
   2. Compute ``(dx, dy) = (target_x - current_x, target_y - current_y)``.
   3. Send the firmware a *relative* move of ``(dx, dy)``.
 
-This module provides step 1. It is intentionally dependency-free —
+This module provides step 1. Firmware 1.2 also has an absolute pointer,
+used on Windows' primary monitor; those moves are still confirmed by
+reading the cursor here. The module is intentionally dependency-free —
 each platform path uses only ``ctypes`` against the OS's system
 libraries (``user32.dll`` on Windows, ``CoreGraphics.framework`` on
 macOS, ``libX11.so`` on Linux/X11). Every code path is wrapped in a
@@ -164,6 +163,18 @@ def get_cursor_position() -> tuple[int, int] | None:
     return None
 
 
+# On Linux every lookup starts an ldconfig process, and a glide asks for the
+# cursor before each of its relative steps.
+_libraries: dict[str, str] = {}
+
+
+def _find_library(name: str) -> str | None:
+    path = _libraries.get(name) or ctypes.util.find_library(name)
+    if path:
+        _libraries[name] = path
+    return path
+
+
 # ── Windows ───────────────────────────────────────────────────────────
 
 
@@ -196,7 +207,7 @@ class _CGPoint(ctypes.Structure):
 
 def _macos_get_cursor() -> tuple[int, int] | None:
     try:
-        cg_path = ctypes.util.find_library("CoreGraphics") or \
+        cg_path = _find_library("CoreGraphics") or \
             "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/CoreGraphics.framework/CoreGraphics"
         cg = ctypes.cdll.LoadLibrary(cg_path)
 
@@ -209,7 +220,7 @@ def _macos_get_cursor() -> tuple[int, int] | None:
         cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
 
         # CFRelease — needed to avoid leaking the CGEventRef.
-        cf_path = ctypes.util.find_library("CoreFoundation") or \
+        cf_path = _find_library("CoreFoundation") or \
             "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
         cf = ctypes.cdll.LoadLibrary(cf_path)
         cf.CFRelease.argtypes = [ctypes.c_void_p]
@@ -238,7 +249,7 @@ def _linux_get_cursor() -> tuple[int, int] | None:
         return None
 
     try:
-        x11_path = ctypes.util.find_library("X11")
+        x11_path = _find_library("X11")
         if not x11_path:
             return None
         x11 = ctypes.cdll.LoadLibrary(x11_path)

@@ -46,10 +46,19 @@ under its `hid.` prefix.
   ~30 ms instead of ~200 ms, on the pixel). The cursor is still read back before
   anything is clicked. Older firmware keeps the relative path, and
   `--no-abs-pointer` turns this off.
+- **Glides.** With `move_ms` the cursor slides there in about that many
+  milliseconds; reading the position back, and any correction, comes on top.
+  Where the point above applies to both ends, every step of the slide is an
+  absolute-pointer report, so the cursor goes straight to the target. Elsewhere
+  the steps are relative, and a system with pointer acceleration makes them
+  longer: the slide gets there early and stops at the target or a step before
+  it; the rest is corrected.
 - **Raw moves.** `relative=true` skips the cursor query and sends the pixel delta
   as it is.
-- **No guessing.** Where the cursor cannot be read (Wayland, or any failed
-  query), the call returns an error instead of clicking somewhere else.
+- **No guessing.** Where the cursor cannot be read (on Wayland, for example),
+  the call returns an error instead of clicking somewhere else. The same goes for
+  a cursor that does not get within 5 px of the target on each axis, for example
+  because the computer is too busy to move it.
 - **Screen area.** Without `--screen`, coordinates are kept inside the one display
   found at startup (the primary monitor on Windows). The result says so when a
   coordinate was changed. To reach a second display, pass the size of the whole
@@ -58,15 +67,24 @@ under its `hid.` prefix.
 
 ## Dragging, holding and batches
 
-- `hid.drag` presses the button, glides to the target and releases.
+- `hid.drag` presses the button, glides to the target (`move_ms`, 300 by default),
+  stays there for a tenth of a second and releases: a web page needs a moment to
+  notice what is dragged onto it. With `relative=true` it releases at once, so a
+  drag can end in a flick. It also tries to release the button when something
+  fails on the way, wherever the cursor is by then; `up_acked` in the result says
+  whether the board confirmed it.
+- With the absolute pointer, a drag is one device holding the button and another
+  moving the cursor. If an app does not follow that, start the server with
+  `--no-abs-pointer`.
 - `hid.mouse_button_down` / `up`, `hid.key_press` / `key_release` and
   `hid.hold_key` match the held-input actions of Anthropic's Computer Use tool.
 - `hid.batch` runs up to 10 actions in one call, in strict order. It is for
   sequences you already know, such as a set of coordinates a solver worked out.
   For "act, look, decide", use separate calls.
 - Inside a batch, each click is followed by a pause of about 50 ms so the system
-  does not merge or drop clicks. `delay_ms` on an action changes that; `0` turns
-  it off.
+  does not merge or drop clicks, and a button held during a move to a position
+  goes up about 100 ms after it at the earliest. `delay_ms` on the click or the
+  move changes that; `0` turns it off.
 
 ## When agents should use these tools
 

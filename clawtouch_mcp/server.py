@@ -83,6 +83,11 @@ MAX_BATCH_DELAY_MS = 2000
 # callers who want none) overrides it; non-click ops default to 0 as before.
 DEFAULT_CLICK_SETTLE_MS = 50
 _SETTLE_OP_TYPES = frozenset({"click", "button_down", "button_up"})
+# A button that was held while the cursor moved to its target goes up this long
+# after it got there, not sooner. What is under it has to notice first: a web
+# page that has not accepted the drop yet does not get it. Measured with
+# Chrome 159 on Windows and a 24 px target: 20 ms are not always enough, 40 are.
+DROP_SETTLE_MS = 100
 # Closed-loop convergence constants for absolute cursor moves.
 # macOS pointer ballistics non-linearly scales single HID deltas
 # (measured ~110% in low-speed segment on Ventura ARM64), so a single
@@ -94,8 +99,8 @@ _SETTLE_OP_TYPES = frozenset({"click", "button_down", "button_up"})
 # floor. The loop EARLY-EXITS the instant residual ≤ MOVE_TOLERANCE,
 # so MOVE_MAX_ITERS is a generous *ceiling*, not a fixed budget: a
 # normal move converges in 2-5 passes regardless of the cap, and the
-# headroom only costs wall-clock on a genuinely struggling move (stuck
-# cursor / competing input). This makes accuracy independent of move
+# headroom only costs wall-clock on a genuinely struggling move
+# (competing input). This makes accuracy independent of move
 # distance and screen size with no per-distance calibration.
 #
 # One observation that does not fit that sentence cleanly, recorded
@@ -150,6 +155,17 @@ GAIN_MIN_SAMPLE_PX = 12
 GAIN_HEALTHY_PROGRESS = 0.3
 MOVE_MAX_ITERS = 10
 MOVE_SETTLE_MS = 20
+# How long a move waits for what it sent to show on screen: a busy computer
+# catches up, an app that holds the cursor does not let go.
+MOVE_LAG_MS = 500
+# So few px are not waited for, as they may not show at all: systems damp slow
+# movement.
+MOVE_FEW_PX = 4
+# A correction that does not show by then is sent again: an app may have
+# swallowed it, or it was too small for a very slow pointer. Not a third time
+# once this many px have gone out: at 1/16 of the normal speed they would show,
+# so something keeps the cursor there.
+MOVE_STUCK_PX = 16
 
 # Absolute-pointer hop (firmware 1.2+). Windows maps an absolute HID mouse
 # onto the PRIMARY monitor only (measured 2026-11-14 on a 5120x1440 primary
@@ -780,6 +796,9 @@ class ClawTouchMcpServer:
         # back. Every pass still re-measures and the value is clamped, so a
         # stale estimate costs at most one pass to correct.
         self._pointer_gain: float = 1.0
+        # When the last raw glide ended, until the next _converge_to_target:
+        # it does not wait for its reports to show, that one does.
+        self._raw_glided: float | None = None
         # Why absolute-pointer hops were switched off (None = still on).
         # See _abs_hop: a single hop that misses the predicted pixel is
         # enough, because the mapping is a property of the host, not of
@@ -787,10 +806,10 @@ class ClawTouchMcpServer:
         self._abs_hop_off: str | None = (
             None if config.abs_pointer else "disabled by --no-abs-pointer")
         # Mouse buttons this server may have left pressed (see _press /
-        # _release). While any is held, moves skip the absolute hop: a drag's
-        # second leg keeps the relative path it has always used, which is the
-        # only one measured with a button down.
-        self._buttons_held: set[str] = set()
+        # _release), each with the time a move last got to its target with it
+        # held. While any is held, moves without a glide skip the absolute
+        # hop: see _abs_hop.
+        self._buttons_held: dict[str, float] = {}
         self.rate = RateLimiter(config.ops_per_sec)
         self.tools: dict[str, Tool] = {}
         self._initialized = False
@@ -826,7 +845,7 @@ class ClawTouchMcpServer:
         ``--screen`` on a Retina mac (e.g. ``2880x1800`` for a ``1440x900``-point
         display), every absolute click targets a coordinate the point-space
         cursor can never reach: ``_converge_to_target`` can't shrink the
-        residual, exhausts ``MOVE_MAX_ITERS`` (=10), and returns ``ok=False``.
+        residual, gives up, and returns ``ok=False``.
         A loud, graceful failure — but a baffling one without this hint.
 
         We detect the tell-tale ~2x-in-*both*-axes signature (Retina physical
@@ -1467,8 +1486,10 @@ class ClawTouchMcpServer:
                 f"(0–{MAX_BATCH_DELAY_MS} ms). Omit it and click/button ops "
                 f"get a small default gap (~{DEFAULT_CLICK_SETTLE_MS} ms) so "
                 "the OS doesn't merge or drop back-to-back clicks; non-click "
-                "ops default to 0. Set delay_ms explicitly (including 0) to "
-                "override.\n\n"
+                "ops default to 0, but a button held during a move to (x, y) "
+                f"goes up ~{DROP_SETTLE_MS} ms after it at the earliest. Set "
+                "delay_ms explicitly (including 0) to override; for a held "
+                "button, on the move.\n\n"
                 "Execution: ops run strictly sequentially. With "
                 "stop_on_error=true (default) the run halts at the first "
                 "op that fails; if any button/key was pressed before the "
@@ -1798,12 +1819,13 @@ class ClawTouchMcpServer:
         starting from 1.0 would have been.
 
         So an unmeasurable pass is corrected by what it DID: a residual
-        that grew means the host moves the cursor further than the
-        estimate says (raise it); a residual that barely shrank means the
-        estimate is too high, which is also what holds the command under
-        the sampling floor (walk it back toward 1.0). A pass that is
-        unmeasurable but making good progress leaves the estimate alone —
-        the command is small precisely because the estimate is right.
+        that grew, or barely shrank on the far side of the target, means the
+        host moves the cursor further than the estimate says (raise it); one
+        that barely shrank on the near side means the estimate is too high,
+        which is also what holds the command under the sampling floor (walk
+        it back toward 1.0). A pass that is unmeasurable but making good
+        progress leaves the estimate alone — the command is small precisely
+        because the estimate is right.
         """
         residual = max(abs(target_x - cur[0]), abs(target_y - cur[1]))
         if prev is None:
@@ -1834,11 +1856,17 @@ class ClawTouchMcpServer:
             measured = sum(samples) / len(samples)
             return _clamp_float(measured, GAIN_MIN, GAIN_MAX), residual
         if prev_residual:
-            if residual > prev_residual:
+            progress = (prev_residual - residual) / prev_residual
+            passed = ((target_x - before[0]) * (target_x - cur[0])
+                      + (target_y - before[1]) * (target_y - cur[1])) < 0
+            if progress < 0 or (
+                    passed and residual > MOVE_TOLERANCE
+                    and progress < GAIN_HEALTHY_PROGRESS):
                 # Overshooting: the cursor sailed past the target, so the
                 # host moves it FURTHER than the estimate says. Raise it.
+                # (At exactly 2x it lands as far on the other side, pass
+                # after pass.)
                 return _clamp_float(gain * 1.5, GAIN_MIN, GAIN_MAX), residual
-            progress = (prev_residual - residual) / prev_residual
             if progress < GAIN_HEALTHY_PROGRESS:
                 # Crawling: barely moving, and unable to measure why.
                 # The estimate is too high, which is also what puts the
@@ -1849,21 +1877,30 @@ class ClawTouchMcpServer:
 
     async def _converge_to_target(
         self, target_x: int, target_y: int, *, max_iters: int,
+        unseen: int = 0,
     ) -> dict[str, Any]:
         """Closed-loop settle to (target_x, target_y). Query OS cursor,
         emit residual delta, sleep one HID cycle, repeat until residual
-        ≤ MOVE_TOLERANCE or max_iters exhausted.
+        ≤ MOVE_TOLERANCE, max_iters exhausted, or the cursor does not follow
+        any more (see _follows). ``unseen`` px sent by the caller have not
+        shown, so they may still land on top of the first correction.
 
         Returns:
             {"ok": True,  "x": actual, "y": actual, "target_x", "target_y",
              "iters": int, "converged": True,
              "move_acked": bool}                 on success / short-circuit;
             {"ok": False, "x": actual, "y": actual, "target_x", "target_y",
-             "residual_x", "residual_y", "iters": max_iters,
+             "residual_x", "residual_y", "iters": int,
              "converged": False, "move_acked": bool,
              "hint": ...}                        when residual stays > tol;
             {"error": ...}                       when OS cursor query fails.
         """
+        if self._raw_glided is not None:
+            ago = time.perf_counter() - self._raw_glided
+            self._raw_glided = None
+            await self._follows(None, 0, alone=False)  # until it stands still
+            if ago < MOVE_LAG_MS / 1000:
+                unseen = MOVE_STUCK_PX  # it may go on, where the OS is busy
         landed: tuple[int, int] | None = None
         all_acked = True
         moves_made = 0
@@ -1872,7 +1909,8 @@ class ClawTouchMcpServer:
         gain = self._pointer_gain
         prev: tuple[int, int, tuple[int, int]] | None = None
         prev_residual: int | None = None
-        for i in range(max_iters):
+        lag = MOVE_LAG_MS
+        for i in range(max_iters + 1):  # the last look only checks
             cur = get_cursor_position()
             if cur is None:
                 return self._cursor_unavailable_error(target_x, target_y)
@@ -1882,6 +1920,7 @@ class ClawTouchMcpServer:
             dx = target_x - cur[0]
             dy = target_y - cur[1]
             if abs(dx) <= MOVE_TOLERANCE and abs(dy) <= MOVE_TOLERANCE:
+                self._rest_from(time.perf_counter())
                 return {
                     "ok": True,
                     "x": cur[0], "y": cur[1],
@@ -1896,6 +1935,11 @@ class ClawTouchMcpServer:
                     # rather than omitted on success.
                     "move_acked": all_acked,
                 }
+            if i == max_iters:
+                break
+            if prev and cur != prev[2]:
+                unseen = 0
+            alone = not unseen
             # Command the delta the OS will TURN INTO `dx`, not `dx` itself.
             send_dx = _clip_int16(round(dx / gain))
             send_dy = _clip_int16(round(dy / gain))
@@ -1917,8 +1961,14 @@ class ClawTouchMcpServer:
                 if consecutive_timeouts >= MAX_CONSECUTIVE_MOVE_TIMEOUTS:
                     nonresponsive = True
                     break
-            if i < max_iters - 1:
-                await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            unseen += max(abs(send_dx), abs(send_dy))
+            await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            if (move_acked and not await self._follows(
+                    cur, lag if unseen > MOVE_FEW_PX else 0, alone=alone)
+                    and unseen > MOVE_FEW_PX):
+                if unseen >= MOVE_STUCK_PX and lag < MOVE_LAG_MS:
+                    break  # a third one would only come on top
+                lag //= 2  # so that it all takes less than a second
         actual = get_cursor_position() or landed or (target_x, target_y)
         result: dict[str, Any] = {
             "ok": False,
@@ -1938,8 +1988,8 @@ class ClawTouchMcpServer:
                 "target and may be close enough to act on — inspect the "
                 "residual. If the residual is large, a competing input device "
                 "(trackpad / physical mouse) moving the cursor mid-move, "
-                "extreme pointer-acceleration settings, or a UI dead zone is "
-                "the likely cause; decide whether to retry."
+                "extreme pointer-acceleration settings, a UI dead zone or a "
+                "busy computer is the likely cause; decide whether to retry."
             ),
         }
         if nonresponsive:
@@ -1967,20 +2017,37 @@ class ClawTouchMcpServer:
         # report is built.
         name = self._button_key(button)
         if name in ("left", "right", "middle"):
-            self._buttons_held.add(name)
+            self._buttons_held.setdefault(name, float("-inf"))
         return await self.bridge.mouse_button_down(button=button)
 
     async def _release(self, button: str) -> bool:
-        ok = await self.bridge.mouse_button_up(button=button)
-        if ok:
-            self._buttons_held.discard(self._button_key(button))
+        name = self._button_key(button)
+        rest = time.perf_counter() - self._buttons_held.get(name, float("-inf"))
+        try:
+            if rest < DROP_SETTLE_MS / 1000:
+                await asyncio.sleep(DROP_SETTLE_MS / 1000 - rest)
+        finally:  # also when cancelled while it waits
+            ok = await self.bridge.mouse_button_up(button=button)
+            if ok:
+                self._buttons_held.pop(name, None)
         return ok
+
+    def _rest_from(self, when: float) -> None:
+        """Buttons held now stay down until DROP_SETTLE_MS after ``when``."""
+        self._buttons_held = dict.fromkeys(self._buttons_held, when)
+
+    async def _raw_move(self, dx: int, dy: int) -> bool:
+        """One report with the pixels as asked for. It has no target, so a
+        button held meanwhile can go up right after it (to fling something)."""
+        if dx or dy:
+            self._rest_from(float("-inf"))
+        return await self.bridge.mouse_move(dx, dy, relative=True)
 
     async def _click(self, button: str, double: bool) -> bool:
         ok = await self.bridge.mouse_click(button=button, double=double)
         if ok:
             # MOUSE_CLICK presses and releases: a button held before it is up.
-            self._buttons_held.discard(self._button_key(button))
+            self._buttons_held.pop(self._button_key(button), None)
         return ok
 
     async def _release_everything(self) -> bool:
@@ -1989,67 +2056,140 @@ class ClawTouchMcpServer:
             self._buttons_held.clear()
         return ok
 
-    async def _abs_hop(self, target_x: int, target_y: int) -> bool:
+    def _abs_area(self, *points: "tuple[int, int]") -> "tuple[int, int] | None":
+        """Size of the area absolute-pointer reports reach (the primary
+        monitor), or None when ``points`` need relative moves instead: hops
+        are off; not Windows (other platforms' mapping is unmeasured); the
+        bridge has no absolute pointer; the monitor has no exact pixel
+        mapping; or a point is off the primary monitor, which is all Windows
+        maps the absolute pointer to.
+        """
+        if self._abs_hop_off is not None or sys.platform != "win32":
+            return None
+        if getattr(self.bridge, "mouse_move_absolute", None) is None:
+            return None
+        area = _detect_screen()  # live: the primary can change mid-run
+        if area is None or max(area) > ABS_POINTER_MAX:
+            # At 32768 px one unit is one pixel and the forced minimum of 1
+            # in _abs_units lands on pixel 1, not 0 — no exact mapping to
+            # promise.
+            return None
+        if any(not (0 <= x < area[0] and 0 <= y < area[1]) for x, y in points):
+            return None
+        return area
+
+    @staticmethod
+    def _abs_units(x: int, y: int, area: "tuple[int, int]") -> "tuple[int, int]":
+        """The absolute-pointer position that lands on pixel (x, y)."""
+        # Aim at the pixel's centre; Windows floors the scaled value. Never
+        # 0: Windows drops an absolute report of exactly (0, 0), and 1 still
+        # lands on pixel 0 for every width below 32768 (checked for every
+        # pixel of every width 1..4096 and the common wide ones).
+        nx, ny = (
+            max(1, min(ABS_POINTER_MAX,
+                       round((p + 0.5) * (ABS_POINTER_MAX + 1) / size)))
+            for p, size in zip((x, y), area))
+        return nx, ny
+
+    async def _abs_hop(self, target_x: int, target_y: int) -> "bool | None":
         """Put the cursor on (target_x, target_y) with ONE absolute-pointer
         report, before the converge loop runs. Returns True when the hop
-        landed within ABS_HOP_TRUST_PX of the target.
+        landed within ABS_HOP_TRUST_PX of the target, None when none was sent.
 
         Never decides the outcome of a move: the converge loop that follows
         reads the cursor and corrects whatever is left (or confirms it in
         zero iterations). The hop only replaces the long first relative
         leg — the one Windows pointer acceleration amplifies ~2.5x.
 
-        Skipped (returns False, nothing sent) when: hops are off; not
-        Windows (other platforms' mapping is unmeasured); the bridge has
-        no absolute pointer (pre-1.2 firmware answers UNKNOWN_COMMAND once
-        per connection, then the bridge stops asking); or the target is
-        off the primary monitor, which is all Windows maps it to.
+        Skipped (returns None, nothing sent) where _abs_area says no, and
+        while a button is held: a hop is a single mouse event, too few for
+        some drags. Measured on Windows: a web page's drag-and-drop was
+        cancelled by it, where relative moves and an absolute glide worked.
+        A pre-1.2 firmware answers UNKNOWN_COMMAND once per connection, then
+        the bridge stops asking.
         """
-        if self._abs_hop_off is not None or sys.platform != "win32":
-            return False
         if self._buttons_held:
-            return False
-        hop = getattr(self.bridge, "mouse_move_absolute", None)
-        if hop is None:
-            return False
-        primary = _detect_screen()  # live: the primary can change mid-run
-        if primary is None:
-            return False
-        pw, ph = primary
-        if not (0 <= target_x < pw and 0 <= target_y < ph):
-            return False
-        if pw >= ABS_POINTER_MAX + 1 or ph >= ABS_POINTER_MAX + 1:
-            # At 32768 px one unit is one pixel and the forced minimum of 1
-            # below lands on pixel 1, not 0 — no exact mapping to promise.
-            return False
-        # Aim at the pixel's centre; Windows floors the scaled value. Never
-        # 0: Windows drops an absolute report of exactly (0, 0), and 1 still
-        # lands on pixel 0 for every width below 32768 (checked for every
-        # pixel of every width 1..4096 and the common wide ones).
-        nx = max(1, min(ABS_POINTER_MAX,
-                        round((target_x + 0.5) * (ABS_POINTER_MAX + 1) / pw)))
-        ny = max(1, min(ABS_POINTER_MAX,
-                        round((target_y + 0.5) * (ABS_POINTER_MAX + 1) / ph)))
-        status = await hop(nx, ny)
+            return None
+        area = self._abs_area((target_x, target_y))
+        if area is None:
+            return None
+        status = await self.bridge.mouse_move_absolute(
+            *self._abs_units(target_x, target_y, area))
         if status != "ok":
             # "unsupported" is remembered by the bridge; "failed" (no ACK)
             # is left to the relative path, whose death-spiral guard and
             # device_nonresponsive flag already handle a dead device.
-            return False
-        await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            return None if status == "unsupported" else False
+        if await self._arrives(target_x, target_y):
+            return True
         cur = get_cursor_position()
         if cur is None:
             return False
         miss = max(abs(cur[0] - target_x), abs(cur[1] - target_y))
         if miss > ABS_HOP_TRUST_PX:
             self._abs_hop_off = (
-                f"an absolute hop to ({target_x}, {target_y}) on a {pw}x{ph} "
-                f"primary landed at ({cur[0]}, {cur[1]}), {miss} px off; this "
-                "host maps the absolute pointer differently from what was "
-                "measured, so moves use relative reports only from now on")
+                f"an absolute hop to ({target_x}, {target_y}) on a "
+                f"{area[0]}x{area[1]} primary landed at ({cur[0]}, {cur[1]}), "
+                f"{miss} px off; this host maps the absolute pointer "
+                "differently from what was measured, so moves use relative "
+                "reports only from now on")
             logger.warning("absolute pointer switched off: %s", self._abs_hop_off)
             return False
         return True
+
+    @staticmethod
+    async def _arrives(x: int, y: int) -> bool:
+        """Whether the cursor gets to (x, y), where the absolute report just
+        sent puts it. Looks more than once: a busy machine can still be
+        working through the reports, and a reading taken before it has says
+        nothing about the mapping and would be corrected for no reason.
+        There only later, it has to stay for another look: a hand on the
+        mouse may just be passing."""
+        until = time.perf_counter() + MOVE_LAG_MS / 1000
+        last = None
+        looks = 0
+        while time.perf_counter() < until:
+            await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            cur = get_cursor_position()
+            looks += 1
+            if cur is not None and max(
+                    abs(cur[0] - x), abs(cur[1] - y)) <= MOVE_TOLERANCE and (
+                    looks == 1 or cur == last):
+                return True
+            last = cur
+        return False
+
+    @staticmethod
+    async def _follows(
+        before: "tuple[int, int] | None", lag: int = MOVE_LAG_MS, *,
+        stop: bool = True, alone: bool = True,
+    ) -> bool:
+        """Whether the cursor leaves ``before``, where it was when the last
+        report went out, within ``lag`` ms.
+
+        If it has not yet, the computer is busy. More reports would pile up
+        and land together, perhaps after the cursor was read as being on the
+        target, so they have to wait. Once the cursor moves, whatever else was
+        waiting lands right behind: ``stop`` waits for it to stand still, for
+        up to MOVE_LAG_MS. Not ``alone`` (an earlier report has not shown
+        either), also where it has moved at the first look.
+        """
+        last = get_cursor_position()
+        moved = last not in (before, None)
+        if moved and alone:
+            return True
+        until = time.perf_counter() + (MOVE_LAG_MS if moved else lag) / 1000
+        while time.perf_counter() < until:
+            await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            cur = get_cursor_position()
+            if cur not in (before, None):
+                if cur == last or not stop:
+                    return True
+                if not moved:
+                    moved = True
+                    until = time.perf_counter() + MOVE_LAG_MS / 1000
+            last = cur
+        return moved
 
     async def _move_to_absolute(self, target_x: int, target_y: int) -> dict[str, Any]:
         """Snap-to absolute move (default, ``move_ms=0``). Clamps to
@@ -2065,6 +2205,8 @@ class ClawTouchMcpServer:
         hopped = await self._abs_hop(target_x, target_y)
         result = await self._converge_to_target(
             target_x, target_y, max_iters=MOVE_MAX_ITERS,
+            # Corrected only if the hop did not get there (yet).
+            unseen=0 if hopped is None else MOVE_STUCK_PX,
         )
         if hopped and "error" not in result:
             result = {**result, "abs_hop": True}
@@ -2096,48 +2238,119 @@ class ClawTouchMcpServer:
         max 100 (so a stupid ``move_ms`` can't pile up reports)."""
         return max(4, min(100, move_ms // 10))
 
+    @staticmethod
+    def _next_step(i: int, steps: int, step_ms: float, started: float) -> int:
+        """Which step of a glide comes after step ``i``: the one the clock
+        is at.
+
+        Going by the clock keeps the glide in the time asked for. A sleep
+        that ends late (Windows sleeps 15.6 ms when asked for 10) and the
+        ACK round trip make the next move longer, where sending every step
+        made the glide longer: a 400 ms one took about 800.
+
+        Not more than 3 steps in one go, as the OS amplifies a long relative
+        move most, and not more than a quarter of them, so that the shortest
+        glide still has motion."""
+        due = 1 + int((time.perf_counter() - started) * 1000 / step_ms)
+        return min(steps, max(i + 1, min(due, i + min(3, steps // 4))))
+
     async def _stepped_move_to_absolute(
         self, target_x: int, target_y: int, move_ms: int,
     ) -> dict[str, Any]:
-        """Glide mode: chunk the move into N ~10 ms HID reports over
-        ``move_ms`` total so the cursor visibly slides instead of
-        teleporting. macOS pointer ballistics applies to every report
-        (including the last micro-step), so the slide alone lands
-        with the same 10-90 px error as snap mode — after the slide
-        we run a short closed-loop converge to pull the cursor onto
-        the target.
+        """Glide mode: spread the move over ``move_ms``, a report every
+        ~10 ms, so the cursor visibly slides instead of teleporting, then
+        run the same closed-loop converge as snap mode.
+
+        Where a snap move would hop (see _abs_area), every step is an
+        absolute-pointer report: the cursor stays on the straight line and
+        cannot pass the target. Elsewhere, and from the first such report
+        that fails, the steps are relative and the OS amplifies each of them
+        (measured on Windows: 1.2x at 21 px a step, which carried an 840 px
+        drag 171 px past the target), so that slide stops where the next step
+        would pass the target.
 
         Caller signals intent via the ``move_ms`` tool argument;
         ``move_ms == 0`` (default) goes through ``_move_to_absolute``
         instead (snap mode)."""
         clamp_note = self._clamp_note(target_x, target_y)
         target_x, target_y = self._clamp(target_x, target_y)
-        cur = get_cursor_position()
-        if cur is None:
+        start = get_cursor_position()
+        if start is None:
             return self._cursor_unavailable_error(target_x, target_y)
-        total_dx = target_x - cur[0]
-        total_dy = target_y - cur[1]
+        total_dx = target_x - start[0]
+        total_dy = target_y - start[1]
+        past = MOVE_TOLERANCE * (abs(total_dx) + abs(total_dy))
         steps = self._plan_step_count(move_ms)
         step_ms = move_ms / steps
-        # We pre-compute the full delta and chunk against it (not
-        # against intermediate cursor queries) because the OS cursor
-        # position lags behind the HID stream — each report we emit
-        # is still being processed when the next step plans. Trusting
-        # ``accumulated_*`` here is correct precisely because the
-        # firmware is a Boot Mouse: every delta we send lands.
-        accumulated_dx = 0
-        accumulated_dy = 0
+        area = None
+        if total_dx or total_dy:  # else no step is sent, absolute or not
+            area = self._abs_area(start, (target_x, target_y))
+        # Every step is planned from the start point, not from where the
+        # cursor is by then: its position lags behind the HID stream, and a
+        # plan corrected with a late reading overshoots more than one that is
+        # not corrected at all.
+        done_dx = 0
+        done_dy = 0
         slide_acked = True
         consecutive_timeouts = 0
         slide_aborted = False
-        for i in range(1, steps + 1):
-            t = i / steps
-            target_dx = round(total_dx * t)
-            target_dy = round(total_dy * t)
-            step_dx = target_dx - accumulated_dx
-            step_dy = target_dy - accumulated_dy
+        cur = start
+        before = None  # where the cursor was when the last step went out
+        seen_dx = 0    # what had gone out when it was last seen to have moved
+        seen_dy = 0
+        unseen = 0     # px sent since then
+        follows = True
+        alone = True   # no step went out before the last one had shown
+
+        def beyond(dx: int, dy: int) -> int:
+            """How far past the target (times the distance) the cursor ends up
+            once all of (dx, dy) shows, if no more of it is amplified."""
+            return ((cur[0] - target_x + dx - seen_dx) * total_dx
+                    + (cur[1] - target_y + dy - seen_dy) * total_dy)
+
+        def there() -> bool:
+            # On the axis with the longer way: the last to get there, and at
+            # the edge of the screen no step along it shows any more.
+            if abs(total_dx) >= abs(total_dy):
+                return (cur[0] - target_x) * total_dx >= 0
+            return (cur[1] - target_y) * total_dy >= 0
+
+        started = time.perf_counter()
+        i = 0
+        while i < steps:
+            i = self._next_step(i, steps, step_ms, started)
+            dx = round(total_dx * i / steps)
+            dy = round(total_dy * i / steps)
+            step_dx, step_dy = dx - done_dx, dy - done_dy
             if step_dx or step_dy:
-                step_acked = await self.bridge.mouse_move(step_dx, step_dy, relative=True)
+                look = get_cursor_position()
+                if look is None:  # perhaps only this once
+                    await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+                    look = get_cursor_position()
+                cur = look or cur
+                if cur != before:
+                    seen_dx, seen_dy = done_dx, done_dy
+                status = "unsupported"
+                if area is not None:
+                    status = await self.bridge.mouse_move_absolute(
+                        *self._abs_units(start[0] + dx, start[1] + dy, area))
+                    if status != "ok":
+                        area = None  # the rest of the slide is relative
+                step_acked = status == "ok"
+                if status == "unsupported":
+                    # The cursor is there already, or this step would pass the
+                    # target: the ones before it were amplified. By more than
+                    # the tolerance on each axis, as a reading can be a pixel
+                    # or two off, and where nothing is amplified the last step
+                    # is exactly what is left.
+                    if look is None or there() or beyond(dx, dy) > past:
+                        break
+                    step_acked = await self.bridge.mouse_move(
+                        step_dx, step_dy, relative=True)
+                if cur == before:
+                    alone = False
+                before = cur
+                unseen = max(abs(dx - seen_dx), abs(dy - seen_dy))
                 slide_acked = slide_acked and bool(step_acked)
                 # Death-spiral guard: bail out of the glide once the device
                 # stops ACKing — otherwise a dead device drags the slide
@@ -2149,10 +2362,18 @@ class ClawTouchMcpServer:
                     if consecutive_timeouts >= MAX_CONSECUTIVE_MOVE_TIMEOUTS:
                         slide_aborted = True
                         break
-            accumulated_dx = target_dx
-            accumulated_dy = target_dy
+                    follows = False  # perhaps made, perhaps not
+                if status == "failed":
+                    # Go on from where the cursor is.
+                    await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+                    cur = get_cursor_position() or (start[0] + dx, start[1] + dy)
+                    dx, dy = cur[0] - start[0], cur[1] - start[1]
+            done_dx = dx
+            done_dy = dy
             if i < steps:
                 await asyncio.sleep(step_ms / 1000)
+                if follows and area is None and unseen > MOVE_FEW_PX:
+                    follows = await self._follows(before, stop=False)
         if slide_aborted:
             # Device stopped responding mid-glide. Skip the converge stage
             # (it would only re-spend the same ACK-timeout dead-air) and fail
@@ -2174,8 +2395,25 @@ class ClawTouchMcpServer:
                     "reconnect and retry."
                 ),
             }
+        if area is not None:
+            hopped = shown = await self._arrives(target_x, target_y)
+        else:
+            hopped = False
+            # The cursor may have moved with the step before the last one.
+            await asyncio.sleep(MOVE_SETTLE_MS / 1000.0)
+            cur = get_cursor_position() or cur
+            if max(abs(cur[0] - target_x),
+                   abs(cur[1] - target_y)) <= MOVE_TOLERANCE:
+                # There early, as the steps were amplified: those that did
+                # not show yet would move it off again.
+                wait = beyond(done_dx, done_dy) > 0
+            else:
+                # Half a second in vain is enough, a correction follows.
+                wait = follows and unseen > MOVE_FEW_PX
+            shown = await self._follows(
+                before, MOVE_LAG_MS if wait else 0, alone=alone)
         # Slide done — closed-loop converge with the SAME budget as snap
-        # mode (full MOVE_MAX_ITERS, not one fewer). The slide's final
+        # mode (full MOVE_MAX_ITERS, not one fewer). A relative slide's final
         # micro-step is itself ballistics-amplified, so it lands the
         # cursor tens of px off — the same order as a cold-start move —
         # and earns no smaller budget. (Regression: an earlier
@@ -2187,6 +2425,7 @@ class ClawTouchMcpServer:
         # ``slide_acked`` for diagnostics without masking that success.
         result = await self._converge_to_target(
             target_x, target_y, max_iters=MOVE_MAX_ITERS,
+            unseen=0 if shown else unseen,
         )
         if "error" in result:
             return result
@@ -2194,6 +2433,8 @@ class ClawTouchMcpServer:
         result["steps"] = steps
         result["move_ms"] = move_ms
         result["slide_acked"] = slide_acked
+        if hopped:
+            result["abs_hop"] = True
         if clamp_note:
             result.update(clamp_note)
         return result
@@ -2216,14 +2457,14 @@ class ClawTouchMcpServer:
         all_acked = True
         consecutive_timeouts = 0
         nonresponsive = False
+        started = time.perf_counter()
         for i in range(1, steps + 1):
-            t = i / steps
-            target_dx = round(dx * t)
-            target_dy = round(dy * t)
+            target_dx = round(dx * i / steps)
+            target_dy = round(dy * i / steps)
             step_dx = target_dx - accumulated_dx
             step_dy = target_dy - accumulated_dy
             if step_dx or step_dy:
-                step_acked = await self.bridge.mouse_move(step_dx, step_dy, relative=True)
+                step_acked = await self._raw_move(step_dx, step_dy)
                 all_acked = all_acked and bool(step_acked)
                 # Death-spiral guard (see _stepped_move_to_absolute): stop
                 # chunking once the device stops ACKing rather than firing all
@@ -2238,7 +2479,12 @@ class ClawTouchMcpServer:
             accumulated_dx = target_dx
             accumulated_dy = target_dy
             if i < steps:
-                await asyncio.sleep(step_ms / 1000)
+                # A late step is sent without a pause, but not merged with the
+                # next: the OS would amplify it more, and nothing here corrects
+                # that.
+                due = started + i * step_ms / 1000
+                await asyncio.sleep(max(0, due - time.perf_counter()))
+        self._raw_glided = time.perf_counter()
         result: dict[str, Any] = {
             "ok": all_acked,
             "dx": dx, "dy": dy,
@@ -2260,7 +2506,7 @@ class ClawTouchMcpServer:
             if move_ms > 0:
                 result = await self._stepped_relative_move(dx, dy, move_ms)
             else:
-                move_ok = await self.bridge.mouse_move(dx, dy, relative=True)
+                move_ok = await self._raw_move(dx, dy)
                 result: dict[str, Any] = {
                     "ok": move_ok, "dx": dx, "dy": dy, "relative": True,
                 }
@@ -2295,7 +2541,7 @@ class ClawTouchMcpServer:
                 result = await self._stepped_relative_move(x, y, move_ms)
                 result.update({"x": x, "y": y})
                 return result
-            ok = await self.bridge.mouse_move(x, y, relative=True)
+            ok = await self._raw_move(x, y)
             return {"ok": ok, "x": x, "y": y, "relative": True}
         if move_ms > 0:
             moved = await self._stepped_move_to_absolute(
@@ -2453,7 +2699,7 @@ class ClawTouchMcpServer:
         # the glide budget is for the held-button move). Abort before
         # pressing if the source move did not land.
         if relative:
-            src_ok = await self.bridge.mouse_move(from_x, from_y, relative=True)
+            src_ok = await self._raw_move(from_x, from_y)
             if not src_ok:
                 return {
                     "ok": False,
@@ -2494,7 +2740,7 @@ class ClawTouchMcpServer:
                 if move_ms > 0:
                     dest_info = await self._stepped_relative_move(to_x, to_y, move_ms)
                 else:
-                    m_ok = await self.bridge.mouse_move(to_x, to_y, relative=True)
+                    m_ok = await self._raw_move(to_x, to_y)
                     dest_info = {"to_x": to_x, "to_y": to_y, "relative": True, "ok": m_ok}
             else:
                 if move_ms > 0:
@@ -2646,7 +2892,7 @@ class ClawTouchMcpServer:
                 if move_ms > 0:
                     r = await self._stepped_relative_move(dx, dy, move_ms)
                 else:
-                    ok = await self.bridge.mouse_move(dx, dy, relative=True)
+                    ok = await self._raw_move(dx, dy)
                     r = {"ok": ok, "dx": dx, "dy": dy, "relative": True}
             else:
                 if move_ms > 0:
@@ -2807,12 +3053,17 @@ class ClawTouchMcpServer:
                 # below still running release_all cleanup on the way out.
                 settle = self._op_settle_ms(op)
                 explicit = op.get("delay_ms") is not None
+                if explicit and op.get("type") in ("move", "click"):
+                    self._rest_from(float("-inf"))  # nor wait in _release
                 if settle and (explicit or i < len(ops) - 1):
                     await asyncio.sleep(settle / 1000.0)
+        except asyncio.CancelledError:
+            stopped_early = True
+            raise
         finally:
             # ③ Clean up held state on ANY abnormal end after a button_down:
-            # either a stop_on_error halt (stopped_early) OR a
-            # continue-on-error run that nonetheless had a failure
+            # either a stop_on_error halt or a cancelled run (stopped_early) OR
+            # a continue-on-error run that nonetheless had a failure
             # (failed_index set — e.g. a button_up that the firmware didn't
             # ACK, leaving the button physically held). A fully clean run
             # (failed_index is None) leaves the button down on purpose for a

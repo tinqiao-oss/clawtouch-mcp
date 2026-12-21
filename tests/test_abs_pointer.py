@@ -3,7 +3,8 @@
 """Absolute-pointer hop (firmware 1.2+, MOUSE_MOVE_ABS 0x15).
 
 A snap move may start with ONE absolute report and let the existing
-converge loop finish. What is pinned here:
+converge loop finish; a glide makes every step that way. What is pinned
+here:
 
   - the bridge maps ACK / ERROR(UNKNOWN_COMMAND) / anything else to
     "ok" / "unsupported" / "failed", and stops asking after the firmware
@@ -16,7 +17,10 @@ converge loop finish. What is pinned here:
   - a hop that lands where the mapping did not predict switches hops off
     for good, and the converge loop still delivers the move;
   - the converge loop always runs after a hop, so a hop can never be what
-    vouches for a move.
+    vouches for a move;
+  - a glide (``move_ms``, ``hid.drag``) goes along the straight line in
+    absolute steps, with or without a button held, and falls back to
+    relative steps exactly where a hop would not be used.
 """
 from __future__ import annotations
 
@@ -233,31 +237,298 @@ def test_hop_within_trust_is_kept(win):
     assert result["converged"] is True and (result["x"], result["y"]) == (500, 400)
 
 
+@pytest.mark.parametrize("move_ms", [0, 400])
+def test_a_busy_host_is_not_taken_for_a_wrong_mapping(win, timed_host, move_ms):
+    """One look 20 ms after the report switched hops off for good when the
+    host was busy just then, with a correction sent on top."""
+    srv = _server(None)
+    end = move_ms / 1000
+    host = timed_host(srv, (3782, 1053), absolute=True, busy=(end - 0.05, end + 0.15))
+    result = _run(srv._tool_click(x=400, y=300, move_ms=move_ms))
+    host.let_everything_land()
+    assert host.clicks == [(400, 300)] and _calls(host, "move") == []
+    assert result["abs_hop"] is True and srv._abs_hop_off is None
+
+
+@pytest.mark.parametrize("distance", [8, 12])  # 8 px off is still trusted
+@pytest.mark.parametrize("move_ms,lengths", [
+    (0, (560, 1060)), (100, (610, 640, 1110, 1140))])
+def test_a_report_that_lands_late_is_waited_for_before_the_click(
+        win, timed_host, monkeypatch, move_ms, lengths, distance):
+    """The host is busy for longer than a move waits. The absolute reports then
+    put the cursor on the target, with a relative correction right behind."""
+    for length in lengths:
+        srv = _server(None)
+        host = timed_host(srv, (100, 300), absolute=True, busy=(0, length / 1000))
+        monkeypatch.setattr(host, "EACH", 0.008)
+        result = _run(srv._tool_click(x=100 + distance, y=300, move_ms=move_ms))
+        host.let_everything_land()
+        assert result["ok"] is True, length
+        assert abs(host.clicks[0][0] - 100 - distance) <= server_mod.MOVE_TOLERANCE, length
+
+
+def test_a_hop_that_seemed_to_fail_may_still_land(win, timed_host, monkeypatch):
+    """A garbled answer comes back at once, not after the timeout."""
+    srv = _server(None)
+    host = timed_host(srv, (100, 300), absolute=True)
+    monkeypatch.setattr(host, "LAG", 0.024)
+    monkeypatch.setattr(host, "EACH", 0.015)
+    real = host.mouse_move_absolute
+
+    async def garbled(x, y):
+        await real(x, y)
+        return "failed"
+
+    host.mouse_move_absolute = garbled
+    result = _run(srv._tool_click(x=500, y=300))
+    host.let_everything_land()
+    assert result["ok"] is True and host.clicks == [(500, 300)]
+
+
+def test_a_last_step_that_seemed_to_fail_may_still_land(
+        win, timed_host, monkeypatch):
+    """Its answer was garbled while the host was busy. The step then landed
+    right before the correction, which took the click 54 px past the target."""
+    for start in range(50, 130, 5):
+        srv = _server(None)
+        host = timed_host(srv, (100, 300), gain=1.5, absolute=True,
+                          busy=(start / 1000, start / 1000 + 0.1))
+        monkeypatch.setattr(host, "EACH", 0.008)
+        real = host.mouse_move_absolute
+
+        async def garbled(x, y, real=real):
+            await real(x, y)
+            on_target = x * 5120 // 32768 == 220
+            return "failed" if on_target else "ok"
+
+        host.mouse_move_absolute = garbled
+        result = _run(srv._tool_click(x=220, y=300, move_ms=100))
+        host.let_everything_land()
+        assert result["ok"] is True, start
+        assert abs(host.clicks[0][0] - 220) <= server_mod.MOVE_TOLERANCE, start
+
+
+# "x" is on the target, "." and "," are elsewhere, "?" a look that fails.
+@pytest.mark.parametrize("looks,arrives,looked", [
+    ("x", True, 1),
+    (".xx", True, 3),
+    ("?xx", True, 3),
+    (".x,.xx", True, 6),  # a hand on the mouse, across it and back
+    (".x," * 6, False, 16),  # half a second
+    (".", False, 16),
+])
+def test_arriving(win, timed_host, monkeypatch, looks, arrives, looked):
+    srv = _server(None)
+    timed_host(srv, (0, 0))
+    seen = []
+
+    def look():
+        seen.append(looks[min(len(seen), len(looks) - 1)])
+        return {"x": (400, 300), ".": (380, 300), ",": (420, 300)}.get(seen[-1])
+
+    monkeypatch.setattr(server_mod, "get_cursor_position", look)
+    assert _run(srv._arrives(400, 300)) is arrives and len(seen) == looked
+
+
+def test_older_firmware_moves_as_fast_as_before(win, timed_host):
+    srv = _server(None)
+    host = timed_host(srv, (100, 300))
+    result = _run(srv._tool_click(x=500, y=300))
+    assert result["ok"] is True and host.sent[-1] == 2 * host.TICK
+
+
+@pytest.mark.parametrize("last_step", range(5, 10))
+def test_a_last_step_still_on_its_way_is_waited_for(
+        win, timed_host, monkeypatch, last_step):
+    """A few px short of the target the cursor counted as having arrived,
+    yet not as on target: a correction went out every 20 ms until the host
+    had time for all of them."""
+    srv = _server(None)
+    host = timed_host(srv, (400 - 4 * last_step, 300), absolute=True,
+                      busy=(0.022, 0.2))
+    monkeypatch.setattr(host, "TICK", 0.001)
+    _run(srv._tool_click(x=400, y=300, move_ms=4))
+    host.let_everything_land()
+    # The four reports went out at 0, 6, 12 and 18 ms; only the last was late.
+    assert [x for x, _ in host.path][-2:] == [400 - last_step, 400]
+    assert host.clicks == [(400, 300)] and _calls(host, "move") == []
+
+
+@pytest.mark.parametrize("move_ms", [0, 100])
+def test_one_failed_reading_is_not_an_answer(win, timed_host, monkeypatch, move_ms):
+    srv = _server(None)
+    host = timed_host(srv, (3782, 1053), absolute=True)
+    looks = []
+
+    def cursor():
+        looks.append(host.cursor())
+        sent = len(_calls(host, "move_abs"))
+        if sent and looks[-1] == (400, 300) and looks.count((400, 300)) == 1:
+            return None
+        return looks[-1]
+
+    monkeypatch.setattr(server_mod, "get_cursor_position", cursor)
+    result = _run(srv._tool_click(x=400, y=300, move_ms=move_ms))
+    host.let_everything_land()
+    assert host.clicks == [(400, 300)] and result["abs_hop"] is True
+    assert _calls(host, "move") == [] and srv._abs_hop_off is None
+
+
+# ── glides ─────────────────────────────────────────────────────────
+
+
+def test_glide_goes_straight_to_the_target_in_absolute_steps(win, timed_host):
+    """The relative glide ran past the target and came back (171 px on an
+    840 px drag, measured): Windows amplifies every relative step."""
+    srv = _server(None)
+    host = timed_host(srv, (3782, 1053), absolute=True)
+    result = _run(srv._stepped_move_to_absolute(400, 300, move_ms=200))
+    assert _calls(host, "move") == []
+    assert len(host.path) > 10 and host.path[-1] == (400, 300)
+    assert host.path == sorted(host.path, reverse=True)  # never back
+    for x, y in host.path:
+        assert abs(y - (300 + (x - 400) * 753 / 3382)) <= 1
+    assert result["abs_hop"] is True and result["converged"] is True
+    assert result["iters"] == 0
+
+
+def test_a_busy_host_does_not_hold_an_absolute_glide_up(win, timed_host):
+    """Absolute steps do not add up, so none has to wait for the one before
+    it to show."""
+    srv = _server(None)
+    host = timed_host(srv, (100, 300), absolute=True, busy=(0.05, 0.35))
+    result = _run(srv._tool_click(x=500, y=300, move_ms=400))
+    assert host.now <= 0.4 + 3 * host.TICK
+    host.let_everything_land()
+    assert result["ok"] is True and host.clicks == [(500, 300)]
+
+
+def test_drag_glides_in_absolute_steps_with_the_button_down(win, timed_host):
+    srv = _server(None)
+    host = timed_host(srv, (3782, 1053), absolute=True)
+    out = _run(srv._tool_drag(from_x=100, from_y=100, to_x=900, to_y=500))
+    assert out["ok"] is True and (out["to_x"], out["to_y"]) == (900, 500)
+    first, down, *steps, up = [c[0] for c in host._calls]
+    assert (first, down, up) == ("move_abs", "button_down", "button_up")
+    assert len(steps) > 10 and set(steps) == {"move_abs"}
+    path = host.path[1:]
+    assert path[0] == (100, 100) and path[-1] == (900, 500)
+    assert path == sorted(path)  # never past the target, never back
+    assert not srv._buttons_held
+
+
+@pytest.mark.parametrize("start,target", [
+    ((100, 100), (6000, 700)),   # target on the secondary monitor
+    ((6000, 700), (100, 100)),   # start on the secondary monitor
+])
+def test_glide_off_the_primary_monitor_stays_relative(win, start, target):
+    _cursor_mod._seed_fake_cursor(*start)
+    bridge = _AbsBridge()
+    result = _run(_server(bridge)._stepped_move_to_absolute(*target, move_ms=100))
+    assert _calls(bridge, "move_abs") == [] and "abs_hop" not in result
+    assert result["converged"] is True and (result["x"], result["y"]) == target
+
+
+def test_glide_stays_relative_with_hops_off(win):
+    bridge = _AbsBridge()
+    srv = _server(bridge, abs_pointer=False)
+    result = _run(srv._stepped_move_to_absolute(400, 300, move_ms=100))
+    assert _calls(bridge, "move_abs") == [] and "abs_hop" not in result
+    assert (result["x"], result["y"]) == (400, 300)
+
+
+def test_glide_on_older_firmware_goes_on_with_relative_steps(win):
+    """The first step is where a pre-1.2 firmware says it does not know the
+    opcode; that step must be made again the relative way, not lost."""
+    bridge = _AbsBridge(status="unsupported")
+    result = _run(_server(bridge)._stepped_move_to_absolute(400, 300, move_ms=100))
+    assert len(_calls(bridge, "move_abs")) == 1
+    moves = [c for _, c in _calls(bridge, "move")]
+    assert len(moves) >= 4
+    assert (sum(m["x"] for m in moves), sum(m["y"] for m in moves)) == (-3382, -753)
+    assert "abs_hop" not in result and result["iters"] == 0
+
+
+def test_dead_device_aborts_an_absolute_glide(win):
+    bridge = _AbsBridge(status="failed")
+
+    async def no_answer(x, y, *, relative=False):
+        bridge._calls.append(("move", {"x": x, "y": y}))
+        return False
+
+    bridge.mouse_move = no_answer
+    result = _run(_server(bridge)._stepped_move_to_absolute(400, 300, move_ms=200))
+    assert result["ok"] is False and result["device_nonresponsive"] is True
+    assert len(bridge._calls) == server_mod.MAX_CONSECUTIVE_MOVE_TIMEOUTS
+
+
+@pytest.mark.parametrize("start", [(3782, 1053), (440, 300)])
+@pytest.mark.parametrize("bad", ["first", "middle", "last"])
+@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize("after", [0.0046, 1.0])
+def test_a_failed_absolute_step_leaves_the_rest_to_relative_ones(
+        win, timed_host, start, bad, landed, after):
+    """A board whose absolute pointer fails is not a dead one, and the step
+    may or may not have moved the cursor, or not yet: a garbled answer comes
+    at once, a missing one after the bridge's timeout. Taking a step of 4 px
+    for made when it was not ends within the tolerance, so nothing corrects
+    it."""
+    srv = _server(None)
+    host = timed_host(srv, start, absolute=True)
+    _run(srv._stepped_move_to_absolute(400, 300, move_ms=100))
+    count = len(_calls(host, "move_abs"))
+    bad = {"first": 1, "middle": count // 2, "last": count}[bad]
+
+    host = timed_host(srv, start, absolute=True)
+    plain = host.mouse_move_absolute
+
+    async def failing(x, y):
+        if len(_calls(host, "move_abs")) + 1 < bad:
+            return await plain(x, y)
+        answered = host.now + after
+        if landed:
+            await plain(x, y)
+        else:
+            host._calls.append(("move_abs", {"x": x, "y": y}))
+        host.now = answered
+        return "failed"
+
+    host.mouse_move_absolute = failing
+    result = _run(srv._stepped_move_to_absolute(400, 300, move_ms=100))
+    assert len(_calls(host, "move_abs")) == bad
+    assert result["ok"] is True and (result["x"], result["y"]) == (400, 300)
+    assert result["slide_acked"] is False
+    assert srv._abs_hop_off is None and "abs_hop" not in result
+
+
+def test_glide_that_misses_still_lands(win):
+    """The converge stage finishes it. What a miss says about the mapping is
+    left to the hops, which have nothing else going on."""
+    bridge = _AbsBridge(land=lambda nx, ny: (nx * 7680 // (ABS_POINTER_MAX + 1),
+                                             ny * 1440 // (ABS_POINTER_MAX + 1)))
+    srv = _server(bridge)
+    result = _run(srv._stepped_move_to_absolute(2000, 700, move_ms=100))
+    assert "abs_hop" not in result and srv._abs_hop_off is None
+    assert result["converged"] is True and (result["x"], result["y"]) == (2000, 700)
+
+
 # ── held buttons, and the one width with no exact mapping ──────────
 
 
 def test_no_hop_while_a_button_is_held(win):
-    """A drag's second leg keeps the relative path: it is the only one
-    measured with a button down."""
+    """A hop is one mouse event: on real hardware it cancelled a web page's
+    drag-and-drop. A glide makes many and stays absolute."""
     bridge = _AbsBridge()
     srv = _server(bridge)
     _run(srv._press("left"))
     result = _run(srv._move_to_absolute(400, 300))
     assert "abs_hop" not in result and _calls(bridge, "move_abs") == []
+    assert result["converged"] is True and (result["x"], result["y"]) == (400, 300)
+    moves = len(_calls(bridge, "move"))
+    assert _run(srv._stepped_move_to_absolute(900, 300, move_ms=100))["abs_hop"] is True
+    assert len(_calls(bridge, "move")) == moves
     _run(srv._release("left"))
     assert _run(srv._move_to_absolute(500, 300))["abs_hop"] is True
-
-
-def test_drag_hops_to_the_start_but_not_while_dragging(win):
-    bridge = _AbsBridge()
-    srv = _server(bridge)
-    out = _run(srv._tool_drag(from_x=100, from_y=100, to_x=900, to_y=500))
-    assert out["ok"] is True
-    hops = _calls(bridge, "move_abs")
-    assert len(hops) == 1  # the start point only
-    order = [c[0] for c in bridge._calls]
-    assert order.index("move_abs") < order.index("button_down")
-    assert srv._buttons_held == set()
 
 
 def test_failed_release_keeps_hops_off_until_release_all(win):
@@ -275,12 +546,20 @@ def test_failed_release_keeps_hops_off_until_release_all(win):
     assert _run(srv._move_to_absolute(450, 300))["abs_hop"] is True
 
 
+def test_a_glide_to_where_the_cursor_is_sends_and_claims_nothing(win):
+    _cursor_mod._seed_fake_cursor(500, 400)
+    bridge = _AbsBridge()
+    result = _run(_server(bridge)._stepped_move_to_absolute(500, 400, move_ms=40))
+    assert bridge._calls == [] and "abs_hop" not in result
+    assert result["ok"] is True and result["iters"] == 0
+
+
 def test_panic_key_release_clears_held_buttons(win):
     bridge = _AbsBridge()
     srv = _server(bridge)
     _run(srv._press("left"))
     _run(srv._tool_key_release())
-    assert srv._buttons_held == set()
+    assert not srv._buttons_held
 
 
 def test_no_hop_on_a_32768_wide_primary(win, monkeypatch):
@@ -296,7 +575,7 @@ def test_button_names_are_matched_case_insensitively(win):
     srv = _server(bridge)
     _run(srv._press("LEFT"))
     _run(srv._release("left"))
-    assert srv._buttons_held == set()
+    assert not srv._buttons_held
 
 
 def test_empty_key_release_with_modifiers_is_still_the_panic_stop(win):
@@ -305,7 +584,7 @@ def test_empty_key_release_with_modifiers_is_still_the_panic_stop(win):
     srv = _server(bridge)
     _run(srv._press("left"))
     _run(srv._tool_key_release(modifiers=["shift"]))
-    assert srv._buttons_held == set()
+    assert not srv._buttons_held
 
 
 def test_a_click_releases_the_button_it_clicks(win):
@@ -314,7 +593,7 @@ def test_a_click_releases_the_button_it_clicks(win):
     srv = _server(bridge)
     _run(srv._press("left"))
     _run(srv._tool_batch(ops=[{"type": "click", "x": 300, "y": 300}]))
-    assert srv._buttons_held == set()
+    assert not srv._buttons_held
     assert _run(srv._move_to_absolute(600, 300))["abs_hop"] is True
 
 
@@ -322,4 +601,4 @@ def test_unknown_button_name_is_not_recorded(win):
     bridge = _AbsBridge()
     srv = _server(bridge)
     _run(srv._press("thumb"))  # MockBridge accepts anything; the real bridge raises
-    assert srv._buttons_held == set()
+    assert not srv._buttons_held
