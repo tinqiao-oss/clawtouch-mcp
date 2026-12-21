@@ -40,7 +40,7 @@ computer_click({ target: "那个蓝色的发送按钮" })
 ### 2. Python 端 `clawtouch-mcp` (必须)
 
 ```bash
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'
+pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'
 ```
 
 也可以不敲命令：电脑上有 Python 3.10 或更新版本的话,装好插件后打开它的设置页,点「安装」,
@@ -61,7 +61,7 @@ pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'
 ## 安装
 
 ```bash
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.1'
+pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'
 dsh plugin --profile <你的 profile> add dsh-clawtouch
 ```
 

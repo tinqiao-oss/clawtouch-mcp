@@ -7,6 +7,8 @@ versions adhere to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2] — 2026-12-21 — drags and glides that overshot · clicks beside the target on a busy computer · dsh-clawtouch 0.4.0–0.4.3
+
 ### Fixed — glides and drags ran past the target and took twice the time
 
 `hid.drag`, and `hid.move` / `hid.click` / `hid.hover` with `move_ms`, make the
@@ -118,6 +120,13 @@ this server's tool descriptions and README.
   read. The key is `[mcp_servers.clawtouch]`.
 - The "hardware is unavailable" message no longer names the discontinued
   ClawTouch desktop client as a likely holder of the board.
+
+### dsh-clawtouch 0.4.3 — installs clawtouch-mcp 0.6.2
+
+The one-click install on the settings page now installs clawtouch-mcp 0.6.2,
+with the fixes above. With an older one in use, the page offers the install,
+and its note gives more accurate drags as a reason beside the board check. The
+install commands in the README, in both languages, ask for 0.6.2.
 
 ### dsh-clawtouch 0.4.2 — says when dsh's own Computer Use is on
 
@@ -2801,7 +2810,9 @@ under the working name `openclaw-mcp` but were never published. The
   for this OSS release.
 - No multi-touch HID profile yet — only mouse and keyboard.
 
-[Unreleased]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/tinqiao-oss/clawtouch-mcp/compare/v0.5.0...v0.5.1
