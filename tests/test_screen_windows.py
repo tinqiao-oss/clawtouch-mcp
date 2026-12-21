@@ -28,6 +28,17 @@ windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="exercises Win32-only helpers")
 
 
+def _this_desktop(**kw):
+    """The real window list, for the tests about this machine's desktop. A
+    process that may not list windows (a sandbox) has no desktop to test:
+    EnumWindows fails there, and list_windows says so instead of passing an
+    empty list off as an empty desktop."""
+    try:
+        return screen_mod.list_windows(**kw)
+    except screen_mod.WindowInfoUnavailable as e:
+        pytest.skip(f"this process cannot list windows: {e}")
+
+
 def _text(result: dict) -> dict:
     """The JSON metadata clawtouch-mcp returns alongside any content."""
     body = [c for c in result["content"] if c["type"] == "text"][0]["text"]
@@ -240,8 +251,8 @@ class TestWindowsStillMeasuresMinimized:
         entries `include_offscreen` adds can only be the minimized ones.
         Vacuous on a desktop with none — which is why the predicate above
         carries the real weight."""
-        default = screen_mod.list_windows()
-        everything = screen_mod.list_windows(include_offscreen=True)
+        default = _this_desktop()
+        everything = _this_desktop(include_offscreen=True)
         seen = {(w["pid"], w["title"], tuple(w["rect"])) for w in default}
         for win in everything:
             if (win["pid"], win["title"], tuple(win["rect"])) not in seen:
@@ -254,7 +265,7 @@ class TestWindowsStillMeasuresMinimized:
         (untitled, cloaked, shell classes), and a test that goes red on an
         empty desktop is a flake, not a pin. What is pinned is the shape of
         whatever comes back."""
-        for win in screen_mod.list_windows():
+        for win in _this_desktop():
             assert isinstance(win.get("minimized"), bool), win
 
     @windows_only
@@ -270,8 +281,8 @@ class TestWindowsStillMeasuresMinimized:
         darwin side, where a fake CGWindowList makes the population a
         fixture rather than a fact about the machine.
         """
-        default = screen_mod.list_windows()
-        everything = screen_mod.list_windows(include_offscreen=True)
+        default = _this_desktop()
+        everything = _this_desktop(include_offscreen=True)
         assert not any(w["minimized"] for w in default), (
             "the default listing is what promises to exclude them")
         assert len(everything) >= len(default)
@@ -891,12 +902,18 @@ class TestMarkers:
             off = (int(cy) * w + int(cx)) * 3
             assert rgb[off:off + 3] == bytes((255, 255, 255)), m
 
-    def test_markers_stay_inside_a_small_image(self):
-        rgb, marks = screen_mod.draw_markers(bytes(40 * 40 * 3), 40, 40)
-        assert len(rgb) == 40 * 40 * 3
+    def test_markers_stay_inside_the_smallest_image(self):
+        rgb, marks = screen_mod.draw_markers(bytes(68 * 68 * 3), 68, 68)
+        assert len(rgb) == 68 * 68 * 3
         for m in marks:
             cx, cy = m["center"]
-            assert 0 <= cx < 40 and 0 <= cy < 40, m
+            assert 0 <= cx < 68 and 0 <= cy < 68, m
+        assert marks[0]["center"] != marks[1]["center"]
+
+    def test_an_image_too_small_for_two_markers_is_refused(self):
+        """At 40x40 both markers used to land on the same spot."""
+        with pytest.raises(ValueError, match="68x68"):
+            screen_mod.draw_markers(bytes(40 * 40 * 3), 40, 40)
 
     def test_the_two_markers_do_not_share_a_position(self):
         """Two markers at the same place cannot determine a scale, and the

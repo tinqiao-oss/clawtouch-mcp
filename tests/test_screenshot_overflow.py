@@ -73,6 +73,10 @@ def _fake_mss_module():
                  "width": LOGICAL_W, "height": LOGICAL_H},
             ]
 
+        @property
+        def primary_monitor(self):
+            return self.monitors[1]
+
         def grab(self, monitor):
             # mss on Retina ignores the logical monitor dict and
             # returns physical pixels.

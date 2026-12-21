@@ -33,8 +33,8 @@ import { homedir } from 'node:os'
 import { join, posix, resolve, win32 } from 'node:path'
 
 export const MCP_PACKAGE = 'clawtouch-mcp'
-/** The clawtouch-mcp this plugin installs; device.status needs 0.6.1, the glide and drag fixes 0.6.2. */
-export const MCP_VERSION = '0.6.2'
+/** Pinned clawtouch-mcp version. Windows paste requires 0.7.0 or later. */
+export const MCP_VERSION = '0.7.0'
 /** With the extras the plugin needs: screenshots (mss, Pillow), and the
  *  window list on macOS (pyobjc Quartz; the extra is empty elsewhere). */
 export const MCP_SPEC = `${MCP_PACKAGE}[screenshot,window]==${MCP_VERSION}`

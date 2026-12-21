@@ -179,7 +179,7 @@ Three things therefore cannot live in it:
 
 ```bash
 dsh plugin --profile <your-profile> add dsh-clawtouch
-pip install 'clawtouch-mcp[screenshot,window]>=0.6.2'   # HID, capture, window list
+pip install 'clawtouch-mcp[screenshot,window]>=0.7.0'   # HID, capture, window list
 ```
 
 The second line can also be done from the plugin's settings page (below):
@@ -455,7 +455,9 @@ undo.
 - **Text is typed on a US keyboard layout**, one key per character.
   `computer_type` refuses text containing anything outside plain ASCII
   (Chinese, emoji, curly quotes) before it types or clicks anything, rather
-  than stopping halfway through it.
+  than stopping halfway through it. On Windows, `method: "paste"` enters such
+  text through the clipboard instead, replacing what was on it; it needs a
+  clawtouch-mcp that can paste, and the plugin checks that before clicking.
 - **A "not found" answer is honest, not transient.** The plugin refuses to
   click rather than guessing, and refuses a calibration whose two axes
   disagree — a misread marker would put the click anywhere.

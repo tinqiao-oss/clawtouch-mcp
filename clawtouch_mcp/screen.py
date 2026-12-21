@@ -314,7 +314,12 @@ def _list_windows_win32(include_offscreen: bool) -> list[dict[str, Any]]:
             return True
         return True
 
-    user32.EnumWindows(WNDENUMPROC(_callback), 0)
+    if not user32.EnumWindows(WNDENUMPROC(_callback), 0):
+        # The callback never stops the walk, so this is a failure (no
+        # access to the desktop, say) — not a desktop without windows.
+        raise WindowInfoUnavailable(
+            f"listing windows failed (EnumWindows, Windows error "
+            f"{ctypes.GetLastError()})")
     # EnumWindows already walks in Z-order (top first); make the currently
     # focused window unambiguous for callers that just take [0].
     results.sort(key=lambda w: (not w["foreground"],))
@@ -865,8 +870,15 @@ def draw_markers(rgb: bytes, width: int, height: int,
     resampler moves and blurs the very thing whose position we claim to
     know exactly.
     """
-    buf = bytearray(rgb)
     side = marker_size(width, height)
+    room = 2 * (side + _INSET)
+    if width < room or height < room:
+        # The two would overlap, or sit on the same spot: two equal points
+        # fit no scale.
+        raise ValueError(
+            f"markers need an image at least {room}x{room} px; this one is "
+            f"{width}x{height}. Capture a larger region or leave markers off")
+    buf = bytearray(rgb)
     border = max(2, int(side * _BORDER_FRAC))
     dot = max(4, int(side * _DOT_FRAC))
 

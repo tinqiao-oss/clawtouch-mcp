@@ -90,6 +90,10 @@ def _fake_mss_module():
                 {"left": 0, "top": 0, "width": LOGICAL_W, "height": LOGICAL_H},
             ]
 
+        @property
+        def primary_monitor(self):
+            return self.monitors[1]
+
         def grab(self, monitor):
             return FakeShot(PHYSICAL_W, PHYSICAL_H)
 
@@ -275,6 +279,10 @@ def _make_fake_mss(pw, ph, lw, lh):
                 {"left": 0, "top": 0, "width": 0, "height": 0},
                 {"left": 0, "top": 0, "width": lw, "height": lh},
             ]
+
+        @property
+        def primary_monitor(self):
+            return self.monitors[1]
 
         def grab(self, monitor):
             return FakeShot()

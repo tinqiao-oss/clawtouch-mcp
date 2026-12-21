@@ -72,12 +72,6 @@ and loses its context.
    check and have the agent refuse interrupt-class keys while it is itself
    the frontmost app.
 
-As a backstop the server logs a **one-time** warning to stderr the first
-time it sends a quit-class combo (`cmd+q` / `alt+f4`). It is **warn-only**
-— the keystroke is never blocked or swallowed, since the same combo is
-perfectly legitimate when the agent runs on another machine, or when the
-frontmost window is the one it means to close.
-
 ## Verified clients
 
 - [Claude Desktop / Claude Code](#claude-desktop--claude-code) — Anthropic

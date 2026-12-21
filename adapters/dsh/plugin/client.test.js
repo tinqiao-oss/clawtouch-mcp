@@ -148,7 +148,7 @@ const settingsData = (patch = {}) => ({
 })
 const STATUS = {
   eye: { mode: 'conversation', legacy: [] },
-  mcp: { found: true, command: 'clawtouch-mcp', version: '0.6.2' },
+  mcp: { found: true, command: 'clawtouch-mcp', version: '0.7.0' },
   board: { state: 'connected', port: 'COM22', firmware: '1.2.0', board: 'pico2', abs: { enabled: true, reason: null } },
 }
 const MODELS = {
@@ -239,7 +239,7 @@ test('client: on open it reads the settings and models, and checks the status by
   assert.deepEqual(sent.map((s) => `${s.method} ${s.url}`).sort(),
     ['GET api/clawtouch/models', 'GET api/clawtouch/settings', 'POST api/clawtouch/status'])
   const text = textOf(page.tree)
-  assert.match(text, /mcpFound\{"version":"0\.6\.2"\}/)
+  assert.match(text, /mcpFound\{"version":"0\.7\.0"\}/)
   assert.match(text, /boardConnected\{"port":"COM22","firmware":"1\.2\.0"\}/)
   assert.match(text, /absOn/)
   // measured models carry their number; others do not
@@ -366,7 +366,7 @@ test('client: a save while the first check is still out checks again, and drops 
     await settleUntil(page, (text) => sent.filter((s) => s.url.endsWith('status')).length === 2 && !/checking/.test(text))
     assert.equal(sent.filter((s) => s.url.endsWith('status')).length, 2)
     assert.doesNotMatch(textOf(page.tree), /OLD/)
-    assert.match(textOf(page.tree), /mcpFound\{"version":"0\.6\.2"\}/)
+    assert.match(textOf(page.tree), /mcpFound\{"version":"0\.7\.0"\}/)
   })
 })
 
@@ -433,7 +433,7 @@ test('client: dsh\'s own Computer Use is mentioned only when it is on', async ()
 const INSTALLER_SOURCE = readFileSync(join(HERE, 'lib', 'installer.js'), 'utf8')
 const MISSING = { ...STATUS, mcp: { found: false, command: 'clawtouch-mcp', detail: 'spawn clawtouch-mcp ENOENT' },
   board: { state: 'no-server' } }
-const SETUP = (patch = {}) => ({ required: '0.6.2', generation: 3, root: 'C:/h/.dsh/clawtouch-mcp',
+const SETUP = (patch = {}) => ({ required: '0.7.0', generation: 3, root: 'C:/h/.dsh/clawtouch-mcp',
   pythons: [{ id: 0, executable: 'C:/Py312/python.exe', version: '3.12.4', venv: true }],
   found: [], managed: null, tooOld: [], job: null, ...patch })
 
@@ -463,12 +463,12 @@ test('client: missing clawtouch-mcp — install, follow the job, then save its p
       'GET api/clawtouch/models': MODELS,
       'POST api/clawtouch/status': (log) => (log.some((s) => s.method === 'POST' && s.url.endsWith('settings')) ? STATUS : MISSING),
       'GET api/clawtouch/setup': SETUP(),
-      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'venv', lines: [], version: '0.6.2' } } },
+      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'venv', lines: [], version: '0.7.0' } } },
       'GET api/clawtouch/install': () => {
         polls += 1
         return polls < 2
-          ? { job: { phase: 'pip', lines: ['Collecting clawtouch-mcp'], version: '0.6.2' } }
-          : { job: { phase: 'done', lines: [], version: '0.6.2', source: 'pypi',
+          ? { job: { phase: 'pip', lines: ['Collecting clawtouch-mcp'], version: '0.7.0' } }
+          : { job: { phase: 'done', lines: [], version: '0.7.0', source: 'pypi',
             path: 'C:/h/.dsh/clawtouch-mcp/venv/Scripts/clawtouch-mcp.exe' } }
       },
     })
@@ -478,7 +478,7 @@ test('client: missing clawtouch-mcp — install, follow the job, then save its p
     assert.match(text, /setupPython\{"version":"3\.12\.4"/)
     switchFor(page.tree, 'dryRunTitle').props.onClick() // an unsaved change
     await page.settle()
-    button(page.tree, 'setupInstall{"version":"0.6.2"}').props.onClick()
+    button(page.tree, 'setupInstall{"version":"0.7.0"}').props.onClick()
     await settleUntil(page, () => bannerSays(page, 'saved'))
     const install = sent.find((s) => s.method === 'POST' && s.url.endsWith('install'))
     assert.deepEqual(install.body, { python: 0, generation: 3 })
@@ -500,13 +500,13 @@ test('client: an install found elsewhere is offered with "use this"; one without
       'GET api/clawtouch/models': MODELS,
       'POST api/clawtouch/status': MISSING,
       'GET api/clawtouch/setup': SETUP({ found: [
-        { path: 'C:/conda/Scripts/clawtouch-mcp.exe', version: '0.6.2', python: 'C:/conda/python.exe', screenshot: true },
-        { path: 'C:/bare/Scripts/clawtouch-mcp.exe', version: '0.6.2', python: 'C:/bare/python.exe', screenshot: false },
+        { path: 'C:/conda/Scripts/clawtouch-mcp.exe', version: '0.7.0', python: 'C:/conda/python.exe', screenshot: true },
+        { path: 'C:/bare/Scripts/clawtouch-mcp.exe', version: '0.7.0', python: 'C:/bare/python.exe', screenshot: false },
       ] }),
     })
     const text = textOf(page.tree)
-    assert.match(text, /setupFound\{"version":"0\.6\.2","path":"C:\/conda/)
-    assert.match(text, /setupFoundNoShot\{"version":"0\.6\.2"/)
+    assert.match(text, /setupFound\{"version":"0\.7\.0","path":"C:\/conda/)
+    assert.match(text, /setupFoundNoShot\{"version":"0\.7\.0"/)
     assert.equal(findAll(page.tree, (n) => n.type === 'button' && textOf(n) === 'setupUse').length, 1)
     button(page.tree, 'setupUse').props.onClick()
     await settleUntil(page, () => bannerSays(page, 'saved'))
@@ -527,7 +527,7 @@ test('client: no Python — say so, link python.org, offer to look again', async
   assert.match(text, /setupTooOld\{"list":"3\.9\.1 \(C:\/old\/python\.exe\)"\}/)
   assert.ok(findAll(page.tree, (n) => n.type === 'a' && n.props.href === 'https://www.python.org/downloads/').length === 1)
   assert.ok(button(page.tree, 'setupRescan'))
-  assert.equal(button(page.tree, 'setupInstall{"version":"0.6.2"}'), undefined)
+  assert.equal(button(page.tree, 'setupInstall{"version":"0.7.0"}'), undefined)
 })
 
 test('client: an old clawtouch-mcp is named and an install offered', async () => {
@@ -538,8 +538,8 @@ test('client: an old clawtouch-mcp is named and an install offered', async () =>
       board: { state: 'old-server' } },
     'GET api/clawtouch/setup': SETUP(),
   })
-  assert.match(textOf(page.tree), /setupOld\{"version":"0\.6\.0","required":"0\.6\.2"\}/)
-  assert.ok(button(page.tree, 'setupInstall{"version":"0.6.2"}'))
+  assert.match(textOf(page.tree), /setupOld\{"version":"0\.6\.0","required":"0\.7\.0"\}/)
+  assert.ok(button(page.tree, 'setupInstall{"version":"0.7.0"}'))
 })
 
 test('client: an install cut short by a plugin reload is reported, and the page stops following it', async () => {
@@ -550,10 +550,10 @@ test('client: an install cut short by a plugin reload is reported, and the page 
       'GET api/clawtouch/models': MODELS,
       'POST api/clawtouch/status': MISSING,
       'GET api/clawtouch/setup': SETUP(),
-      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'pip', lines: ['Collecting'], version: '0.6.2' } } },
+      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'pip', lines: ['Collecting'], version: '0.7.0' } } },
       'GET api/clawtouch/install': () => { polls += 1; return { job: null } }, // a fresh instance knows of no job
     })
-    button(page.tree, 'setupInstall{"version":"0.6.2"}').props.onClick()
+    button(page.tree, 'setupInstall{"version":"0.7.0"}').props.onClick()
     await settleUntil(page, () => bannerSays(page, 'setupFailCancelled'))
     assert.ok(bannerSays(page, 'setupFailCancelled'))
     const after = polls
@@ -566,10 +566,10 @@ test('client: a pre-release below the required version still asks for an install
   const { page } = await openPage({
     'GET api/clawtouch/settings': settingsData(),
     'GET api/clawtouch/models': MODELS,
-    'POST api/clawtouch/status': { ...STATUS, mcp: { found: true, command: 'clawtouch-mcp', version: '0.6.2rc1' } },
+    'POST api/clawtouch/status': { ...STATUS, mcp: { found: true, command: 'clawtouch-mcp', version: '0.7.0rc1' } },
     'GET api/clawtouch/setup': SETUP(),
   })
-  assert.match(textOf(page.tree), /setupOld\{"version":"0\.6\.2rc1"/)
+  assert.match(textOf(page.tree), /setupOld\{"version":"0\.7\.0rc1"/)
 })
 
 test('client: a search that failed can be run again', async () => {
@@ -583,7 +583,7 @@ test('client: a search that failed can be run again', async () => {
   assert.match(textOf(page.tree), /setupLookFailed/)
   button(page.tree, 'setupRescan').props.onClick()
   await settleUntil(page, (t) => /setupPython/.test(t))
-  assert.ok(button(page.tree, 'setupInstall{"version":"0.6.2"}'))
+  assert.ok(button(page.tree, 'setupInstall{"version":"0.7.0"}'))
 })
 
 test('client: the managed install without screenshot support is not offered', async () => {
@@ -592,7 +592,7 @@ test('client: the managed install without screenshot support is not offered', as
     'GET api/clawtouch/models': MODELS,
     'POST api/clawtouch/status': MISSING,
     'GET api/clawtouch/setup': SETUP({ managed: { path: 'C:/h/.dsh/clawtouch-mcp/venv/Scripts/clawtouch-mcp.exe',
-      version: '0.6.2', screenshot: false } }),
+      version: '0.7.0', screenshot: false } }),
   })
   assert.doesNotMatch(textOf(page.tree), /setupFoundManaged/)
   assert.equal(button(page.tree, 'setupUse'), undefined)
@@ -616,14 +616,14 @@ test('client: an install that finishes during another save still gets its path s
       'GET api/clawtouch/models': MODELS,
       'POST api/clawtouch/status': MISSING,
       'GET api/clawtouch/setup': SETUP(),
-      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'pip', lines: [], version: '0.6.2' } } },
-      'GET api/clawtouch/install': { job: { phase: 'done', lines: [], version: '0.6.2', source: 'pypi', path: 'C:/new/clawtouch-mcp.exe' } },
+      'POST api/clawtouch/install': { status: 202, body: { ok: true, job: { phase: 'pip', lines: [], version: '0.7.0' } } },
+      'GET api/clawtouch/install': { job: { phase: 'done', lines: [], version: '0.7.0', source: 'pypi', path: 'C:/new/clawtouch-mcp.exe' } },
     })
     switchFor(page.tree, 'dryRunTitle').props.onClick()
     await page.settle()
     button(page.tree, 'save').props.onClick() // a save that hangs for now
     await page.settle()
-    button(page.tree, 'setupInstall{"version":"0.6.2"}').props.onClick()
+    button(page.tree, 'setupInstall{"version":"0.7.0"}').props.onClick()
     for (let i = 0; i < 3; i++) await page.settle()
     assert.equal(posts, 1) // the install's save waits its turn
     releaseFirst()

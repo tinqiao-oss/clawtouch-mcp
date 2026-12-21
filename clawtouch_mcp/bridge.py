@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Beijing Tinqiao Technology Co., Ltd.
-"""Async serial bridge to a Pico 2 running the ClawTouch HID firmware.
+"""Async serial bridge to a board running the ClawTouch HID firmware.
 
 Thin wrapper over pyserial; raw protocol only — no agent-loop logic
-at this layer. Higher layers (ClawTouch, OpenClaw, Hermes) add their
-own scheduling and orchestration.
+at this layer. The MCP server above it adds the scheduling.
 """
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import asyncio
 import json
 import logging
 import re
+import sys
 import time
 from typing import Any, Optional
 
@@ -29,10 +29,14 @@ from .protocol import (
     ErrorCode,
     FRAME_HEADER,
     HidCommand,
+    MAX_PAYLOAD_LEN,
+    MODIFIER_NAME_MAP,
     ModifierKey,
     MouseButton,
     ProtocolError,
     build_key_combo,
+    build_key_press,
+    build_key_release,
     build_mouse_button_down,
     build_mouse_button_up,
     build_mouse_click,
@@ -44,46 +48,6 @@ from .protocol import (
     modifiers_to_mask,
 )
 
-
-# ── Bridge exceptions / diagnostics ──
-
-class BridgeError(RuntimeError):
-    """Base class for `SerialHidBridge` IO / protocol failures.
-
-    Distinct from generic `RuntimeError` so server-side tool handlers
-    can surface a clear, actionable message to the agent instead of a
-    bare ``ok: false``. Server returns these as ``isError: true``
-    content blocks per MCP spec.
-    """
-
-
-class BridgeAckTimeout(BridgeError):
-    """No frame at all came back inside the bridge's timeout window."""
-
-
-class BridgeAckMismatch(BridgeError):
-    """A frame came back but its seq_id did not match the request — the
-    line may be carrying a stale ACK from a prior aborted request.
-    """
-
-
-class BridgeProtocolError(BridgeError):
-    """A frame came back but failed parse (bad checksum, short payload)."""
-
-
-class BridgeErrorResponse(BridgeError):
-    """The firmware returned an ERROR frame instead of an ACK.
-
-    ``code`` is the parsed ``ErrorCode`` (UNKNOWN_COMMAND /
-    INVALID_PAYLOAD / CHECKSUM_MISMATCH / EXECUTION_TIMEOUT /
-    DEVICE_BUSY); ``detail`` is the firmware's optional text suffix.
-    """
-
-    def __init__(self, code: "ErrorCode | int", detail: str = ""):
-        self.code = code
-        self.detail = detail
-        name = code.name if hasattr(code, "name") else f"0x{int(code):02x}"
-        super().__init__(f"firmware error {name}: {detail}" if detail else f"firmware error {name}")
 
 logger = logging.getLogger("clawtouch_mcp.bridge")
 
@@ -128,6 +92,35 @@ def _location_parts(location: Optional[str]) -> tuple[Optional[str], Optional[in
     return (device_path or None), interface
 
 
+def resolve_key(key: str, modifiers: Optional[list[str]] = None) -> tuple[int, int]:
+    """``(keycode, modifier mask)`` for a key and modifier names, as
+    KEY_PRESS, KEY_RELEASE and KEY_COMBO carry them.
+
+    A named key comes first (Enter, F1, Tab, ...), with SHIFT added for a
+    name that means a shifted glyph (plus, tilde, quote). Then a single
+    printable character, with SHIFT for a shifted one. Then a modifier on
+    its own ("shift", "ctrl", ...): keycode 0 with its bit in the mask,
+    which every firmware version presses as just that modifier. Anything
+    else raises ValueError, before a frame is built.
+    """
+    mask = modifiers_to_mask(modifiers or [])
+    kc = name_to_keycode(key)
+    if kc is not None:
+        if name_needs_shift(key):
+            mask |= int(ModifierKey.SHIFT)
+        return kc, mask
+    if len(key) == 1:
+        kc = char_to_keycode(key)
+        if kc is not None:
+            if char_needs_shift(key):
+                mask |= int(ModifierKey.SHIFT)
+            return kc, mask
+    alone = MODIFIER_NAME_MAP.get(key.strip().lower())
+    if alone is not None:
+        return 0, mask | int(alone)
+    raise ValueError(f"unknown key: {key!r}")
+
+
 def untypable_chars(text: str) -> list[str]:
     """Distinct characters in ``text`` that the firmware's US keyboard layout
     has no key for, in first-seen order. Printable ASCII is typeable; the C0
@@ -149,12 +142,22 @@ def check_typeable(text: str) -> None:
     shown = " ".join(repr(c) for c in bad[:8])
     if len(bad) > 8:
         shown += f" and {len(bad) - 8} more"
+    if sys.platform == "win32":
+        way_out = (
+            'Rewrite those in plain ASCII, or call hid.type again with '
+            'method="paste": the server puts the text on the clipboard and '
+            "the board presses Ctrl+V."
+        )
+    else:
+        way_out = (
+            "Rewrite those in plain ASCII, or put the text on the clipboard "
+            "and paste it (hid.key cmd+v on macOS, ctrl+v elsewhere)."
+        )
     raise ValueError(
         f"nothing was typed: the text contains {shown}, which the device's "
         "US keyboard layout has no key for. It types one key per character, "
         "so it would stop at the first of them with the text half entered. "
-        "Rewrite those in plain ASCII, or put the text on the clipboard and "
-        "paste it (hid.key ctrl+v, or cmd+v on macOS)."
+        + way_out
     )
 
 
@@ -162,10 +165,9 @@ def list_pico_ports() -> list[dict[str, Any]]:
     """Return candidate serial ports that look like a Pico 2.
 
     The Pico firmware enables a composite USB device with TWO CDC channels:
-    a REPL **console** (lower-numbered port) for firmware debug output,
-    and a **data** channel (higher-numbered port) that speaks the framed
-    HID protocol. Both ports share the same VID/PID/serial_number, so
-    pyserial cannot tell them apart on its own.
+    a REPL **console** for firmware debug output and a **data** channel
+    for the framed HID protocol. The data channel has the higher USB
+    interface number. Windows can assign it the lower COM number.
 
     Each returned entry carries:
     - ``likely_pico``: ``True`` for both CDC ports of every Pico
@@ -256,8 +258,8 @@ def auto_detect_ports() -> list[str]:
     order — one port per board.
 
     The full list lets callers fall back across several boards when the
-    first one is busy (e.g. held by another process such as ClawTouch on the
-    same machine). A port that ``list_pico_ports`` did not mark as a data
+    first one is busy (e.g. held by another MCP client on the same
+    machine). A port that ``list_pico_ports`` did not mark as a data
     port is never offered, not even as a fallback when the data port is busy.
     That fallback used to exist, and with one board it meant: data port held
     by another program → connect to the same board's console instead and
@@ -411,7 +413,7 @@ class SerialHidBridge:
                     code_name = code.name
                 except (ValueError, IndexError):
                     code_name = f"0x{resp.payload[0]:02x}"
-                tail = resp.payload[1:].decode("ascii", errors="replace") if len(resp.payload) > 1 else ""
+                tail = resp.payload[1:].decode("utf-8", errors="replace") if len(resp.payload) > 1 else ""
                 self._last_error_detail = (
                     f"firmware ERROR {code_name}" + (f": {tail}" if tail else "")
                 )
@@ -454,6 +456,14 @@ class SerialHidBridge:
             return None
         buf.extend(remaining)
         plen = int.from_bytes(buf[4:6], "little")
+        if plen > MAX_PAYLOAD_LEN:
+            # No frame is that long: the line is out of step (or not the
+            # firmware). Reading plen bytes would only wait out the timeout.
+            self._last_error_detail = (
+                f"bad frame length: plen={plen} is over the protocol's "
+                f"{MAX_PAYLOAD_LEN}"
+            )
+            return None
         rest = self._serial.read(plen + 1)  # payload + checksum
         if len(rest) < plen + 1:
             self._last_error_detail = (
@@ -544,16 +554,8 @@ class SerialHidBridge:
         return "failed"
 
     async def mouse_click(self, button: str = "left", *, double: bool = False) -> bool:
-        btn = {
-            "left": MouseButton.LEFT,
-            "right": MouseButton.RIGHT,
-            "middle": MouseButton.MIDDLE,
-        }.get(button.lower())
-        if btn is None:
-            raise ValueError(f"unknown button: {button}")
-        resp = await self._send_raw(
-            build_mouse_click(btn, double=double, seq_id=self._next_seq())
-        )
+        resp = await self._send_raw(build_mouse_click(
+            self._resolve_button(button), double=double, seq_id=self._next_seq()))
         return resp is not None and resp.cmd_type == CommandType.ACK
 
     async def mouse_scroll(self, delta: int) -> bool:
@@ -645,24 +647,7 @@ class SerialHidBridge:
         return True
 
     async def key_combo(self, modifiers: list[str], key: str) -> bool:
-        mask = modifiers_to_mask(modifiers)
-        kc = name_to_keycode(key)
-        if kc is not None:
-            # Named key — OR SHIFT in when the name refers to the
-            # SHIFTED glyph (plus / tilde / quote). Without this,
-            # `hid.key("plus")` would emit `=` because the underlying
-            # HID keycode 0x2E is the un-shifted key for `=` / `+`.
-            if name_needs_shift(key):
-                mask |= int(ModifierKey.SHIFT)
-        elif len(key) == 1:
-            # Single-char fallback (e.g. agent passed "ctrl+a" or
-            # "ctrl++"). Look the char up in the printable-glyph
-            # tables and force SHIFT for shifted glyphs.
-            if char_needs_shift(key):
-                mask |= int(ModifierKey.SHIFT)
-            kc = char_to_keycode(key)
-        if kc is None:
-            raise ValueError(f"unknown key: {key!r}")
+        kc, mask = resolve_key(key, modifiers)
         resp = await self._send_raw(
             build_key_combo(mask, kc, seq_id=self._next_seq())
         )
@@ -672,54 +657,28 @@ class SerialHidBridge:
         """Force release all keys/buttons: send KEY_RELEASE with
         keycode=0 / modifiers=0 (panic-stop semantics — firmware
         releases every held key and mouse button)."""
-        from .protocol import build_key_release
         resp = await self._send_raw(build_key_release(seq_id=self._next_seq()))
         return resp is not None and resp.cmd_type == CommandType.ACK
-
-    def _resolve_key(self, key: str, modifiers: list[str] | None) -> tuple[int, int]:
-        """Translate (key_name_or_char, modifier_names) to (keycode, modifier_mask).
-
-        Same resolution path as :meth:`key_combo` — named keys first
-        (Enter / F1 / Tab / etc.), then single-char fallback with
-        auto-SHIFT for shifted glyphs. Raises ValueError on unknown key.
-        """
-        mask = modifiers_to_mask(modifiers or [])
-        kc = name_to_keycode(key)
-        if kc is not None:
-            if name_needs_shift(key):
-                mask |= int(ModifierKey.SHIFT)
-        elif len(key) == 1:
-            if char_needs_shift(key):
-                mask |= int(ModifierKey.SHIFT)
-            kc = char_to_keycode(key)
-        if kc is None:
-            raise ValueError(f"unknown key: {key!r}")
-        return kc, mask
 
     async def key_press(self, key: str, modifiers: list[str] | None = None) -> bool:
         """v1.1 exposure: press a key (or shortcut) without releasing. Pair
         with :meth:`key_release`, or use ``hid.hold_key`` tool for a
         duration wrapper. Useful for 'hold shift while clicking N times'
         style multi-select patterns."""
-        from .protocol import build_key_press
-        kc, mask = self._resolve_key(key, modifiers)
+        kc, mask = resolve_key(key, modifiers)
         resp = await self._send_raw(
-            build_key_press(kc, mask, seq_id=self._next_seq())
-        )
+            build_key_press(kc, mask, seq_id=self._next_seq()))
         return resp is not None and resp.cmd_type == CommandType.ACK
 
     async def key_release(self, key: str = "", modifiers: list[str] | None = None) -> bool:
         """v1.1 exposure: release a previously-pressed key. Empty key
         (default) sends the all-zero KEY_RELEASE which firmware treats
         as release-all (panic-stop for both keys and mouse buttons)."""
-        from .protocol import build_key_release
         if not key:
-            resp = await self._send_raw(build_key_release(seq_id=self._next_seq()))
-        else:
-            kc, mask = self._resolve_key(key, modifiers)
-            resp = await self._send_raw(
-                build_key_release(kc, mask, seq_id=self._next_seq())
-            )
+            return await self.release_all()
+        kc, mask = resolve_key(key, modifiers)
+        resp = await self._send_raw(
+            build_key_release(kc, mask, seq_id=self._next_seq()))
         return resp is not None and resp.cmd_type == CommandType.ACK
 
     # ── Introspection ──

@@ -12,7 +12,7 @@
 import {
   describeResult, LocateError, SIMULATED_NOTE, DRY_RUN_NOTE, stopIfCancelled,
 } from './locator.js'
-import { untypableChars, untypableMessage } from './typing.js'
+import { codePoints, untypableChars, untypableMessage } from './typing.js'
 
 /**
  * Call a raw clawtouch-mcp tool and require it to say it SUCCEEDED.
@@ -25,12 +25,22 @@ import { untypableChars, untypableMessage } from './typing.js'
  */
 export async function mcpCall(locator, tool, args, signal) {
   const res = await locator.mcp.callTool(tool, args, { signal })
-  if (res.isError) throw new Error(`${tool} failed: ${res.text.slice(0, 300)}`)
+  if (res.isError) throw new Error(`${tool} failed: ${replyText(res)}`)
   if (!res.json || res.json.ok !== true) {
-    throw new Error(`${tool} did not confirm it ran: `
-      + `${res.text.slice(0, 300) || 'empty reply'}`)
+    throw new Error(`${tool} did not confirm it ran: ${replyText(res) || 'empty reply'}`)
   }
   return res.json
+}
+
+/** At most 300 characters of a reply, and its `warning` in full: the server
+ *  puts it last, and it is the part that says to look before going on (a
+ *  paste that may or may not have happened). */
+function replyText(res) {
+  const text = (res.text ?? '').slice(0, 300)
+  const warning = res.json?.warning
+  return typeof warning === 'string' && !text.includes(warning)
+    ? `${text} … warning: ${warning}`
+    : text
 }
 
 /** "clicked" only when something really was clicked — a dry run that says
@@ -63,22 +73,52 @@ async function clickFirst(locator, args, exec) {
   return [describeResult(clicked, clickVerb(clicked))]
 }
 
-/** computer_type. */
-export async function typeText({ locator, config }, args, exec) {
+/** Whether the clawtouch-mcp in use can paste: its hid.type takes method
+ *  "paste". An older one ignores an argument it does not know and would
+ *  type the text key by key instead. */
+async function serverCanPaste(mcp) {
+  if (typeof mcp.start === 'function') await mcp.start()
+  const tool = (mcp.tools ?? []).find((t) => t.name === 'hid.type')
+  const methods = tool?.inputSchema?.properties?.method?.enum
+  return Array.isArray(methods) && methods.includes('paste')
+}
+
+const PASTE_OLD_SERVER = 'nothing was typed or clicked: this clawtouch-mcp '
+  + 'cannot paste. Update it from the plugin settings page, or type plain ASCII.'
+const PASTE_NOT_WINDOWS = 'nothing was typed or clicked: pasting is only '
+  + 'supported on Windows so far. Type plain ASCII instead.'
+
+/** computer_type. `platform` is the computer the server (and this plugin,
+ *  which starts it) runs on; a parameter only so tests can set it. */
+export async function typeText({ locator, config }, args, exec, platform = process.platform) {
+  const method = args.method ?? 'keys'
+  if (method !== 'keys' && method !== 'paste') {
+    throw new LocateError('nothing was typed or clicked: method must be '
+      + `"keys" or "paste", got ${JSON.stringify(method)}`)
+  }
   // Before the target click as well as before the typing: text that cannot
-  // be typed makes the whole call pointless, and a field clicked for nothing
-  // is still a change on screen.
-  const untypable = untypableChars(args.text)
-  if (untypable.length) throw new LocateError(untypableMessage(untypable))
+  // be typed, or a paste that cannot happen, makes the whole call pointless,
+  // and a field clicked for nothing is still a change on screen.
+  if (method === 'keys') {
+    const untypable = untypableChars(args.text)
+    if (untypable.length) throw new LocateError(untypableMessage(untypable, platform))
+  } else {
+    if (platform !== 'win32') throw new LocateError(PASTE_NOT_WINDOWS)
+    if (!config.dryRun && !(await serverCanPaste(locator.mcp))) {
+      throw new LocateError(PASTE_OLD_SERVER)
+    }
+  }
   const prefix = await clickFirst(locator, args, exec)
-  const length = args.text.length   // ASCII from here on: units are characters
+  const length = codePoints(args.text)
+  const verb = method === 'paste' ? 'paste' : 'type'
   if (config.dryRun) {
-    return { summary: [...prefix, `would type ${length} characters — ${DRY_RUN_NOTE}`].join('; ') }
+    return { summary: [...prefix, `would ${verb} ${length} characters — ${DRY_RUN_NOTE}`].join('; ') }
   }
   const res = await afterClick(prefix, async () => {
     const simulated = await locator.simulated()
     stopIfCancelled(exec?.signal, 'typing')
-    return { ...(await mcpCall(locator, 'hid.type', { text: args.text }, exec?.signal)), simulated }
+    const callArgs = method === 'paste' ? { text: args.text, method } : { text: args.text }
+    return { ...(await mcpCall(locator, 'hid.type', callArgs, exec?.signal)), simulated }
   })
   const simulated = res.simulated
   const sent = Number.isInteger(res.chars) ? res.chars : length
@@ -90,9 +130,19 @@ export async function typeText({ locator, config }, args, exec) {
     ? ` (${dropped} control character${dropped === 1 ? '' : 's'} such as a `
       + 'newline or tab left out — send Enter or Tab with computer_key)'
     : ''
-  const line = simulated
-    ? `would type ${sent} characters${note} — ${SIMULATED_NOTE}`
-    : `typed ${sent} characters${note}`
+  // The board confirms that it pressed Ctrl+V, not that the field took the
+  // text; text of control characters only is not pasted at all.
+  const pasted = sent > 0 ? `pressed Ctrl+V to paste ${sent} characters` : 'pasted nothing'
+  let line = simulated
+    ? `would ${verb} ${sent} characters${note} — ${SIMULATED_NOTE}`
+    : `${method === 'paste' ? pasted : `typed ${sent} characters`}${note}`
+  if (method === 'paste' && !simulated && sent > 0) {
+    // Only what the server reports: another program may have changed the
+    // clipboard since the write ("unknown", with a warning that says so).
+    if (res.clipboard === 'replaced') line += '; the clipboard now holds this text'
+    if (!res.warning) line += '. Check the field on a screenshot before pressing Enter'
+  }
+  if (res.warning) line += `; ${res.warning}`
   return { summary: [...prefix, line].join('; ') }
 }
 

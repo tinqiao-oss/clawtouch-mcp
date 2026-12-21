@@ -2,7 +2,7 @@
 
 # clawtouch-mcp 使用详解
 
-[README](../README.zh-CN.md) 里没展开的内容：每个工具、移动和点击的原理、agent 在另一台机器上怎么用、截图，以及自己写循环。
+[README](../README.zh-CN.md) 里没展开的内容：每个工具、移动和点击的原理、怎么输入中文这类 ASCII 以外的文字、agent 在另一台机器上怎么用、截图，以及自己写循环。
 
 ## 工具
 
@@ -11,7 +11,7 @@
 | `hid.click` | 在 (x, y) 点击 |
 | `hid.move` | 把鼠标移到 (x, y) |
 | `hid.hover` | 移到 (x, y) 后悬停 |
-| `hid.type` | 输入 ASCII 文本（US 布局） |
+| `hid.type` | 输入 ASCII 文本（US 布局）；`method="paste"` 经剪贴板输入任意文字（Windows），见[打字](#打字) |
 | `hid.scroll` | 滚轮上 / 下滚动 |
 | `hid.key` | 按下具名键或快捷键（`enter`、`ctrl+c` …） |
 | `hid.release_all` | 紧急停止：释放所有按下的键和鼠标按钮 |
@@ -41,11 +41,22 @@
 
 ## 拖拽、按住和批量
 
-- `hid.drag` 按下按钮，滑到目标（`move_ms`，默认 300），停 0.1 秒再松开：网页要一点时间才认得出有东西拖到了它上面。`relative=true` 时不停，方便最后甩一下。途中出错也会去松开，光标停在哪就松在哪；结果里的 `up_acked` 说明板子有没有确认。
+- `hid.drag` 按下按钮，滑到目标（`move_ms`，默认 300；传 0 就用最快的速度滑过去），停 0.1 秒再松开：网页要一点时间才认得出有东西拖到了它上面。`relative=true` 时不停，方便最后甩一下。途中出错也会去松开，光标停在哪就松在哪；结果里的 `up_acked` 说明板子有没有确认。板子没确认按下的话，拖拽停在起点，不再往终点拖（按下可能已经生效）。
 - 用绝对坐标拖拽时，按住按钮的和移动光标的是两个设备。某个程序要是不认这种拖拽，就用 `--no-abs-pointer` 启动 server。
-- `hid.mouse_button_down` / `up`、`hid.key_press` / `key_release` 和 `hid.hold_key` 对应 Anthropic Computer Use 工具里的按住类动作。
+- `hid.mouse_button_down` / `up`、`hid.key_press` / `key_release` 和 `hid.hold_key` 对应 Anthropic Computer Use 工具里的按住类动作。`hid.key_press('shift')` 只按住 Shift，方便按住 Shift 连点多项（`hid.key('win')` 也只按一下 Windows 键）。用它按住的键没松开时，`hid.type` 会拒绝：文字会带着这些键一起打出去。`hid.key_release` 不传键就全部松开。server 退出时会尝试松开还按着的键和按钮；有东西按着时，空闲也不会让出串口。
 - `hid.batch` 一次调用按严格顺序跑最多 10 个动作，适合已经排好的序列，比如算好的一组坐标。要「动一下、看一眼、再决定」，请分多次调用。
 - 批量里每次点击后会停约 50 ms，免得系统把连续点击合并或丢掉；按住按钮移动到位后，至少过约 100 ms 才松手。用那个点击或移动上的 `delay_ms` 可以改，设 `0` 关闭。
+
+## 打字
+
+- `hid.type` 按 US 布局一个字符按一个键，所以默认只收 ASCII。含别的字符（中文、emoji、弯引号）的文本，在打出任何字之前就整段拒绝。换行和 Tab 会被去掉，请用 `hid.key` 发。
+- `method="paste"`（目前只支持 Windows）能输入任意文字：server 把文字放进剪贴板，板子按 Ctrl+V。中文拼音这类输入法会把打出的字母变成候选词，粘贴也能绕开这个问题。
+  - 会替换掉剪贴板原来的内容，并且不会还原：目标程序如果读得晚，还原了反而会把旧内容贴进去。这段文字会带上标记，不进 Windows 的剪贴板历史和云同步；标记设不上就不写这段文字（原来的内容还在不在，结果里会写明）。
+  - 写剪贴板之前，先确认板子有应答，并确认这个 server 就在板子打字的地方：物理控制台上的那个 Windows 会话、它的交互式窗口站（WinSta0）、键盘所在的那个桌面。通过 SSH、以服务方式启动，或者在远程桌面、另一个用户的会话里启动的 server 都不满足，这时按 Ctrl+V 贴出来的会是之前复制的内容。锁屏时也会拒绝；UAC 提示在安全桌面上弹出时（Windows 默认如此）也会拒绝。
+  - 只有剪贴板里还是这段文字时才按 Ctrl+V。板子没确认收到 Ctrl+V，或者粘贴前后有别的程序改了剪贴板，结果里会带 `warning`。无论有没有，按回车前都请先截图看一眼：输入框可能不接受粘贴，有的地方（比如 Linux 终端）粘贴用的是别的快捷键。
+  - 结果里写明剪贴板现在的状态：还是这段文字时是 `"clipboard": "replaced"`；可能被别的程序改过时是 `"unknown"`；写入失败时是 `"unchanged"` 或 `"cleared"`。
+  - `hid.batch` 里不能用，因为批量会直接接着做下一个动作。
+- macOS 和 Linux 上，请自己把文字放进剪贴板（`pbcopy`、`wl-copy`、`xclip`），再用 `hid.key` 发 `cmd+v` 或 `ctrl+v`。
 
 ## 什么时候该用这些工具
 

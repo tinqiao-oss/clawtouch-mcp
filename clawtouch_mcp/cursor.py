@@ -79,8 +79,8 @@ _FAKE_DYNAMIC_STATE: list[int] | None = None
 
 
 def _seed_fake_cursor(x: int, y: int) -> None:
-    """Initialize the mock-bridge cursor state. Called once by
-    ``MockBridge.__init__``."""
+    """Initialize the mock-bridge cursor state. Called by
+    ``MockBridge.mouse_move`` on the first move."""
     global _FAKE_DYNAMIC_STATE
     _FAKE_DYNAMIC_STATE = [int(x), int(y)]
 
@@ -134,7 +134,7 @@ def get_cursor_position() -> tuple[int, int] | None:
 
     Never raises — broad exception catches return ``None``.
     """
-    # Mock-bridge dynamic state wins — seeded by MockBridge.__init__
+    # Mock-bridge dynamic state wins — seeded by MockBridge's first move
     # in ``--mock`` mode so the closed-loop converge path lands.
     if _FAKE_DYNAMIC_STATE is not None:
         return (_FAKE_DYNAMIC_STATE[0], _FAKE_DYNAMIC_STATE[1])

@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Beijing Tinqiao Technology Co., Ltd.
-"""Cursor-tracking + absolute-to-relative delta tests.
+"""Cursor-tracking tests.
 
-The firmware is a USB Boot Mouse — it only emits relative deltas.
-``clawtouch_mcp.cursor`` provides the host-side OS cursor query and
-``ClawTouchMcpServer._absolute_to_relative`` turns an absolute target
-into a delta the firmware can execute. These tests cover:
+``clawtouch_mcp.cursor`` provides the host-side OS cursor query that
+absolute moves are checked against (the converge loop in the server).
+These tests cover:
 
   - the ``CLAWTOUCH_FAKE_CURSOR`` env-var hook (used by conftest.py to
     keep the rest of the suite deterministic on headless CI),
-  - the delta math itself,
   - the missing-cursor error path that ``hid.click`` returns when the
     OS query fails (Wayland, unloadable libX11, etc.),
   - the ``relative=true`` fast path that skips the OS query entirely.
@@ -137,28 +135,6 @@ class TestAvailabilityHint:
         hint = availability_hint()
         assert isinstance(hint, str)
         assert len(hint) > 0
-
-
-class TestAbsoluteToRelativeMath:
-    def test_target_below_and_right_of_cursor(self, server, monkeypatch):
-        monkeypatch.setenv(_FAKE_CURSOR_ENV, "100,200")
-        assert server._absolute_to_relative(500, 300) == (400, 100)
-
-    def test_target_above_and_left_of_cursor(self, server, monkeypatch):
-        monkeypatch.setenv(_FAKE_CURSOR_ENV, "1000,800")
-        assert server._absolute_to_relative(200, 100) == (-800, -700)
-
-    def test_target_at_cursor_yields_zero_delta(self, server, monkeypatch):
-        monkeypatch.setenv(_FAKE_CURSOR_ENV, "640,360")
-        assert server._absolute_to_relative(640, 360) == (0, 0)
-
-    def test_cursor_unavailable_returns_none(self, server, monkeypatch):
-        # Delete the env hook AND make the real query return None too.
-        monkeypatch.delenv(_FAKE_CURSOR_ENV, raising=False)
-        monkeypatch.setattr(cursor, "_windows_get_cursor", lambda: None)
-        monkeypatch.setattr(cursor, "_macos_get_cursor", lambda: None)
-        monkeypatch.setattr(cursor, "_linux_get_cursor", lambda: None)
-        assert server._absolute_to_relative(500, 300) is None
 
 
 class TestToolClickAbsolutePath:

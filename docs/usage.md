@@ -3,8 +3,8 @@
 # Using clawtouch-mcp
 
 The details behind the [README](../README.md): every tool, how moves and clicks
-work, running the agent on another machine, screenshots, and writing your own
-loop.
+work, typing text other than ASCII, running the agent on another machine,
+screenshots, and writing your own loop.
 
 ## Tools
 
@@ -13,7 +13,7 @@ loop.
 | `hid.click` | Click at (x, y) |
 | `hid.move` | Move the mouse to (x, y) |
 | `hid.hover` | Move to (x, y), then idle |
-| `hid.type` | Type ASCII text (US layout) |
+| `hid.type` | Type ASCII text (US layout); `method="paste"` enters any text through the clipboard (Windows). See [Typing](#typing) |
 | `hid.scroll` | Wheel scroll up / down |
 | `hid.key` | Press a named key or shortcut (`enter`, `ctrl+c`, …) |
 | `hid.release_all` | Panic stop — release every held button and key |
@@ -67,17 +67,24 @@ under its `hid.` prefix.
 
 ## Dragging, holding and batches
 
-- `hid.drag` presses the button, glides to the target (`move_ms`, 300 by default),
-  stays there for a tenth of a second and releases: a web page needs a moment to
+- `hid.drag` presses the button, glides to the target (`move_ms`, 300 by default;
+  0 glides as fast as it can), stays there for a tenth of a second and releases: a web page needs a moment to
   notice what is dragged onto it. With `relative=true` it releases at once, so a
   drag can end in a flick. It also tries to release the button when something
   fails on the way, wherever the cursor is by then; `up_acked` in the result says
-  whether the board confirmed it.
+  whether the board confirmed it. If the board does not confirm the press, the
+  drag stops at the start point (the press may still have gone through).
 - With the absolute pointer, a drag is one device holding the button and another
   moving the cursor. If an app does not follow that, start the server with
   `--no-abs-pointer`.
 - `hid.mouse_button_down` / `up`, `hid.key_press` / `key_release` and
   `hid.hold_key` match the held-input actions of Anthropic's Computer Use tool.
+  `hid.key_press('shift')` holds just Shift, for shift-clicking several items
+  (and `hid.key('win')` taps just the Windows key). While keys pressed this way
+  are down, `hid.type` is refused: the text would go out with them held.
+  `hid.key_release` with no key releases everything. When the server exits it
+  tries to release whatever is still held, and while something is held the
+  port is not given up when idle.
 - `hid.batch` runs up to 10 actions in one call, in strict order. It is for
   sequences you already know, such as a set of coordinates a solver worked out.
   For "act, look, decide", use separate calls.
@@ -85,6 +92,40 @@ under its `hid.` prefix.
   does not merge or drop clicks, and a button held during a move to a position
   goes up about 100 ms after it at the earliest. `delay_ms` on the click or the
   move changes that; `0` turns it off.
+
+## Typing
+
+- `hid.type` presses one key per character on a US layout, so by default it
+  takes plain ASCII. Text with any other character (Chinese, emoji, curly
+  quotes) is refused before anything is typed. Newlines and tabs are left out:
+  send them with `hid.key`.
+- `method="paste"` (Windows for now) enters any text: the server puts it on the
+  clipboard and the board presses Ctrl+V. It also gets around an input method
+  such as Chinese Pinyin, which turns typed letters into candidates.
+  - It replaces what was on the clipboard and does not put it back: a target
+    that reads the clipboard late would otherwise paste the old content. The
+    text is marked to stay out of Windows clipboard history and cloud sync; if
+    the marks cannot be set, the text is not written (the result says whether
+    the old content is still there).
+  - Before writing the clipboard it checks that a board answers and that this
+    server runs where the board's keys go: in the Windows session on the
+    physical console, on its interactive window station (WinSta0) and on the
+    desktop that has the keyboard. A server started over SSH, as a service, or
+    in a Remote Desktop or another user's session fails this, and Ctrl+V would
+    paste whatever was copied last. A locked screen is refused too, and so is
+    a UAC prompt on the secure desktop (the Windows default).
+  - Ctrl+V goes out only while the clipboard still holds exactly the text. If
+    the board does not confirm the Ctrl+V, or another program changes the
+    clipboard around the paste, the result carries a `warning`. Either way,
+    check a screenshot before pressing Enter: the field may refuse a paste, and
+    some targets, such as Linux terminals, paste with another shortcut.
+  - The result says what the clipboard holds: `"clipboard": "replaced"` while
+    it still holds the text, `"unknown"` once another program may have changed
+    it, and `"unchanged"` or `"cleared"` when the write failed.
+  - Not available inside `hid.batch`, which would go straight on to its next
+    action.
+- On macOS and Linux, put the text on the clipboard yourself (`pbcopy`,
+  `wl-copy`, `xclip`) and send `hid.key` with `cmd+v` or `ctrl+v`.
 
 ## When agents should use these tools
 

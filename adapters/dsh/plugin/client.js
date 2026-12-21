@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
     const SETUP_API = 'api/clawtouch/setup'
     const INSTALL_API = 'api/clawtouch/install'
     /** This plugin's version, for the footer; a test keeps it equal to package.json's. */
-    const VERSION = '0.4.3'
+    const VERSION = '0.5.0'
     const ISSUES = 'https://github.com/tinqiao-oss/clawtouch-mcp/issues/new'
     /** Hit rates from the README's "Choosing the eye" (offline, 165 looks per model,
      *  dsh's image note simulated, 2026-11-14). Anything not here was not measured. */
@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
     /** How long a save waits, in all, to read its settings back from the reloaded plugin. */
     const READ_BACK_MS = 10000
     /** The clawtouch-mcp this plugin needs; a test keeps it equal to lib/installer.js's MCP_VERSION. */
-    const REQUIRED_MCP = '0.6.2'
+    const REQUIRED_MCP = '0.7.0'
 
     const zh = {
       summary: '看图模型、只看不按、设备状态。',
@@ -132,7 +132,7 @@ window.__ModuleLoader__.load({
       readme: '插件说明',
       setupTitle: "安装 clawtouch-mcp",
       setupMissing: "插件要靠 clawtouch-mcp（一个 Python 程序）和板子通信，现在它运行不起来。可以用这台电脑上找到的，或者在下面直接装一个。",
-      setupOld: "现在用的 clawtouch-mcp 是 {version}，这一版插件要 {required} 或更新（拖拽更准，查板子状态也要用到）。",
+      setupOld: "现在用的 clawtouch-mcp 是 {version}，这一版插件要 {required} 或更新（新增 Windows 粘贴支持）。",
       setupLooking: "正在找这台电脑上的 Python 和 clawtouch-mcp…",
       setupLookFailed: "没找完，点「重新查找」再试。",
       setupFoundManaged: "dsh 目录里已经装好了 clawtouch-mcp {version}。",
@@ -258,7 +258,7 @@ window.__ModuleLoader__.load({
       readme: 'README',
       setupTitle: "Install clawtouch-mcp",
       setupMissing: "The plugin reaches the board through clawtouch-mcp, a Python program, and it does not run right now. Use one found on this machine, or install one below.",
-      setupOld: "The clawtouch-mcp in use is {version}; this plugin needs {required} or later (for more accurate drags, and for the board check).",
+      setupOld: "You have clawtouch-mcp {version}. This plugin requires {required} or later, which adds paste support on Windows.",
       setupLooking: "Looking for Python and clawtouch-mcp on this machine…",
       setupLookFailed: "The search did not finish; click Look again.",
       setupFoundManaged: "clawtouch-mcp {version} is already installed in dsh's folder.",

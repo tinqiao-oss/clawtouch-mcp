@@ -225,7 +225,9 @@ verified empirically on macOS 26.3.1 with the system Pinyin IME:
 input source (below) only makes *ASCII* reliable; you still cannot type
 Chinese or any non-US-layout glyph through raw HID keycodes at all. The pattern
 we recommend is to **never type non-ASCII char-by-char: put the text on the clipboard
-and paste it**, which bypasses the IME composition buffer entirely:
+and paste it**, which bypasses the IME composition buffer entirely. (`hid.type`
+with `method="paste"` does this for you on Windows only so far; on macOS, do it
+by hand:)
 
 ```bash
 # Exact text, instant, zero IME / candidate-picking — works for Chinese,
@@ -239,9 +241,9 @@ then send the paste shortcut over HID:
 await bridge.key_combo(["cmd"], "v")   # Windows / Linux: ["ctrl"], "v"
 ```
 
-Caveats: paste **overwrites the host clipboard** (save & restore it if the
-user might be mid-copy — same shared-resource care as the self-interrupt
-footgun), and the target field must accept a paste. For ASCII-only text
+Caveats: paste **overwrites the host clipboard**. Putting the old content
+back afterwards is risky: a target that reads the clipboard late pastes
+whatever is there by then. The target field must accept a paste. For ASCII-only text
 where you'd rather keep using `hid.type`, switching to ABC (below) is the
 lighter option.
 

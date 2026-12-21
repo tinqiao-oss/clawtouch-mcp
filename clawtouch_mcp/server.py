@@ -12,9 +12,8 @@ OpenClaw, Hermes, Claude Desktop, Cline, etc.:
     ping
     shutdown
 
-Everything flows over stdio as Content-Length framed or line-delimited
-JSON-RPC 2.0. We support both framings (line-delimited is the default
-used by Claude Desktop; Content-Length framing is used by some IDE hosts).
+Everything flows over stdio as newline-delimited JSON-RPC 2.0, the
+framing the MCP spec defines for stdio.
 
 Safety:
     * Coordinates clamped to screen bounds (if `--screen WxH` provided).
@@ -34,7 +33,14 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from . import __version__
-from .bridge import SerialHidBridge, auto_detect_ports, check_typeable, list_pico_ports
+from . import clipboard as _clipboard
+from .bridge import (
+    SerialHidBridge,
+    auto_detect_ports,
+    check_typeable,
+    list_pico_ports,
+    resolve_key,
+)
 from .protocol import ABS_POINTER_MAX, PROTOCOL_VERSION
 from . import cursor as _cursor_mod
 from . import screen as _screen
@@ -49,6 +55,15 @@ logger = logging.getLogger("clawtouch_mcp.server")
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 MAX_TYPE_LEN = 4096
+# hid.type method="paste" (see clipboard.py). A paste is one Ctrl+V, and a
+# slow target reads the clipboard when it gets to that key, so the next paste
+# must not replace the text before then: it waits until PASTE_GAP_S after the
+# last Ctrl+V. That narrows the race; a hung target can be later still.
+PASTE_GAP_S = 0.5
+# After the Ctrl+V: how long to wait before checking that no other program
+# changed the clipboard around the paste. Most apps have read it by then.
+PASTE_SETTLE_S = 0.15
+PASTE_MODIFIERS = ["ctrl"]
 # Upper bound on the optional ``move_ms`` argument (hid.click / hid.move /
 # hid.hover). Path stepping over more than 5 s blocks a tool handler
 # longer than any reasonable demo needs, so we cap rather than let an
@@ -88,6 +103,9 @@ _SETTLE_OP_TYPES = frozenset({"click", "button_down", "button_up"})
 # page that has not accepted the drop yet does not get it. Measured with
 # Chrome 159 on Windows and a 24 px target: 20 ms are not always enough, 40 are.
 DROP_SETTLE_MS = 100
+# How long the server, on its way out, waits for what it has held down to be
+# released: a board that takes nothing in would keep the process from ending.
+EXIT_RELEASE_TIMEOUT_S = 3.0
 # Closed-loop convergence constants for absolute cursor moves.
 # macOS pointer ballistics non-linearly scales single HID deltas
 # (measured ~110% in low-speed segment on Ventura ARM64), so a single
@@ -191,35 +209,7 @@ ABS_HOP_TRUST_PX = 8
 # case to ~N × timeout. MAX_MOVE_MS bounds the intended glide *sleeps*; this
 # bounds the *ACK-wait* dead-air the move_ms cap never covered.
 MAX_CONSECUTIVE_MOVE_TIMEOUTS = 3
-# Upper bound on the Content-Length header of an incoming framed
-# JSON-RPC message. The MCP spec allows arbitrary message sizes but in
-# practice every reasonable tool call fits in well under 1 MB; capping
-# at 16 MB keeps a single bad/malicious header from making _read_exact
-# allocate gigabytes before EOF. Returns -32700 parse error on overrun.
-MAX_FRAME_LEN = 16 * 1024 * 1024
 _MODIFIER_NAMES = frozenset({"ctrl", "shift", "alt", "gui", "win", "cmd"})
-
-# Quit/close key combos that self-interrupt when this MCP server shares a
-# machine with the agent driving it. Real USB HID has no app-level
-# addressing — keystrokes land on whatever window is frontmost — so if the
-# agent app (Claude Code / Cursor / ChatGPT Desktop) is focused, cmd+q /
-# alt+f4 quit the agent itself mid-task (lost context, unrecoverable).
-# Detecting focus needs OS-specific window introspection that we keep out
-# of this portable, near-dependency-free server, so instead of blocking we
-# emit one best-effort heads-up the first time such a combo is sent. Never
-# blocks, never swallows the keystroke (a remote/cross-device target makes
-# the same combo perfectly legitimate). See INTEGRATIONS.md "known footgun".
-_GUI_MODIFIERS = frozenset({"gui", "win", "cmd"})  # all map to the GUI/Command key
-
-
-def _is_self_interrupt_combo(modifiers: list[str], key: str) -> bool:
-    mods = {m.lower() for m in modifiers}
-    k = key.strip().lower()
-    if k == "q" and (_GUI_MODIFIERS & mods):
-        return True  # cmd+Q  -> macOS "Quit application"
-    if k == "f4" and "alt" in mods:
-        return True  # alt+F4 -> Windows "Close application"
-    return False
 
 
 def _ensure_windows_dpi_awareness() -> None:
@@ -300,19 +290,11 @@ def _detect_screen() -> Optional[tuple[int, int]]:
         return None
 
 
-# ════════════════════════════════════════════════════════════════════
-# Tool-selection guidance (prepended to every hid.* tool description)
-# ════════════════════════════════════════════════════════════════════
-# LLMs should prefer hid.* tools when:
-#   (1) no API / automation path exists for the target application, or
-#   (2) the user explicitly requests physical keyboard / mouse input.
-# This prefix is visible at tool-selection time even if the client
-# ignores the server-level `instructions` field returned by initialize.
+# Tool-selection guidance at the start of every hid.* tool description, the
+# short form of the initialize `instructions`: some clients ignore those.
 HID_PREFIX = (
-    "[Physical HID input — pick this when other automation paths "
-    "(file APIs, browser automation, OS APIs) cannot accomplish the "
-    "task, or when the user explicitly requests physical keyboard "
-    "or mouse input.] "
+    "[Physical keyboard and mouse: use when no API or automation can do the "
+    "task, or the user asks for it.] "
 )
 
 # ═══════════════════ Tool registry ═══════════════════
@@ -370,6 +352,43 @@ class ServerConfig:
     # pointer report, then let the converge loop finish. False = relative
     # moves only (the pre-1.2 behaviour).
     abs_pointer: bool = True
+
+
+def _flag(args: dict, name: str, default: bool = False) -> bool:
+    """A true/false argument: JSON true or false, or absent / null for the
+    default. Anything else is refused: bool("false") is True, so a client
+    that sends the string would get the opposite of what it asked for."""
+    value = args.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{name} must be true or false, got {value!r}")
+
+
+def _text_arg(args: dict, name: str) -> str:
+    """A required string argument: str(None) would type the word None."""
+    value = args.get(name)
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string, got {type(value).__name__}")
+    return value
+
+
+# The modifier bits of a key report and the keys the firmware presses for
+# them (HID usages 0xE0-0xE3, the left-hand keys).
+_MODIFIER_KEYS = ((0x01, 0xE0, "ctrl"), (0x02, 0xE1, "shift"),
+                  (0x04, 0xE2, "alt"), (0x08, 0xE3, "gui"))
+
+
+def _keys_of(key: str, modifiers: list[str]) -> dict[int, str]:
+    """The keys a KEY_PRESS or KEY_RELEASE of ``key`` with ``modifiers``
+    presses or lifts, by HID code, the way the firmware collects them.
+    Raises ValueError for an unknown key, before anything is sent."""
+    kc, mask = resolve_key(key, modifiers)
+    keys = {code: name for bit, code, name in _MODIFIER_KEYS if mask & bit}
+    if kc:
+        keys[kc] = key
+    return keys
 
 
 @dataclass
@@ -545,9 +564,6 @@ class UnavailableBridge:
         self._tried_ports = candidates  # refresh for next failure message
         return False
 
-    def _fail(self) -> None:
-        raise HidUnavailableError(self.failure_message())
-
     def failure_message(self) -> str:
         """Why the last reconnect found nothing to use, and what to do."""
         # Two different situations, and the remedy for one is wrong for the
@@ -582,9 +598,17 @@ class UnavailableBridge:
         )
 
     async def _try_or_fail(self, method_name: str, *args, **kwargs):
-        if await self._try_promote():
-            return await getattr(self._server.bridge, method_name)(*args, **kwargs)
-        self._fail()
+        try:
+            if not await self._try_promote():
+                raise HidUnavailableError(self.failure_message())
+        except Exception:
+            # Nothing went out, and no board this server can reach has
+            # anything of its own held: what a press recorded as held just
+            # now is not.
+            self._server._buttons_held.clear()
+            self._server._keys_held.clear()
+            raise
+        return await getattr(self._server.bridge, method_name)(*args, **kwargs)
 
     async def ping(self) -> bool:
         return await self._try_or_fail("ping")
@@ -671,6 +695,19 @@ def _monitor_containing(sct, x1: int, y1: int, x2: int, y2: int,
     return fallback
 
 
+def _decimation_factor(raw_w: int, raw_h: int,
+                       target_w: int, target_h: int) -> int:
+    """The stride _decimate_rgb samples with: large enough that the result
+    fits the target in BOTH dimensions — ceil, NOT round. A 1.0–1.5x
+    cap-only shrink (e.g. a 5.94Mpx grab → 4Mpx cap target = 1.22x) rounds
+    to 1, which would skip decimation and return a full-res multi-MB PNG,
+    silently bypassing the 4M output cap (the base64 overflow the cap
+    exists to stop). ceil(a/b) for positive ints == -(-a // b)."""
+    if target_w and target_h:
+        return max(1, -(-raw_w // target_w), -(-raw_h // target_h))
+    return 1
+
+
 def _decimate_rgb(rgb: bytes, raw_w: int, raw_h: int,
                   target_w: int, target_h: int):
     """Nearest-neighbour integer-stride downsample of an RGB byte buffer,
@@ -683,24 +720,15 @@ def _decimate_rgb(rgb: bytes, raw_w: int, raw_h: int,
     f-th pixel/row. Per output row it does 3 C-speed strided slice-assigns,
     so a full Retina frame decimates in milliseconds. Returns
     ``(out_w, out_h, rgb_bytes)``; f<=1 returns the input unchanged. Fractional
-    DPI (e.g. Windows 125%) rounds to the nearest integer factor — the caller
-    reports the resulting scale honestly so click coords stay correct.
+    DPI (e.g. Windows 125%) takes the next integer factor up; the caller
+    reports the scale from that factor, so click coordinates stay exact.
     """
-    # Integer factor large enough that the decimated frame fits the target in
-    # BOTH dimensions — ceil, NOT round. A 1.0–1.5x cap-only shrink (e.g. a
-    # 5.94Mpx grab → 4Mpx cap target = 1.22x) rounds to f=1, which would skip
-    # decimation and return a full-res multi-MB PNG, silently bypassing the 4M
-    # output cap (the base64 overflow the cap exists to stop). ceil(a/b) for
-    # positive ints == -(-a // b).
-    if target_w and target_h:
-        f = max(1, -(-raw_w // target_w), -(-raw_h // target_h))
-    else:
-        f = 1
+    f = _decimation_factor(raw_w, raw_h, target_w, target_h)
     if f <= 1:
         return raw_w, raw_h, rgb
-    out_w, out_h = raw_w // f, raw_h // f
-    if out_w < 1 or out_h < 1:
-        return raw_w, raw_h, rgb
+    # A strip thinner than f keeps one row (or column) rather than being
+    # returned whole, wider than the target.
+    out_w, out_h = max(1, raw_w // f), max(1, raw_h // f)
     src_stride = raw_w * 3
     dst_stride = out_w * 3
     step = 3 * f
@@ -796,9 +824,10 @@ class ClawTouchMcpServer:
         # back. Every pass still re-measures and the value is clamped, so a
         # stale estimate costs at most one pass to correct.
         self._pointer_gain: float = 1.0
-        # When the last raw glide ended, until the next _converge_to_target:
-        # it does not wait for its reports to show, that one does.
-        self._raw_glided: float | None = None
+        # When the last relative move without a target (one report, or a
+        # glide step) went out, until the next _converge_to_target: those
+        # moves do not wait for their reports to show, that one does.
+        self._raw_moved: float | None = None
         # Why absolute-pointer hops were switched off (None = still on).
         # See _abs_hop: a single hop that misses the predicted pixel is
         # enough, because the mapping is a property of the host, not of
@@ -810,12 +839,17 @@ class ClawTouchMcpServer:
         # held. While any is held, moves without a glide skip the absolute
         # hop: see _abs_hop.
         self._buttons_held: dict[str, float] = {}
+        # Keys hid.key_press (or a hold whose release was not acknowledged)
+        # may have left down, by HID code. Text is not typed or pasted while
+        # any is: it would go out with them held.
+        self._keys_held: dict[int, str] = {}
         self.rate = RateLimiter(config.ops_per_sec)
         self.tools: dict[str, Tool] = {}
-        self._initialized = False
-        # One-shot guard: flips True once we've warned about a self-interrupt
-        # combo (cmd+q / alt+f4). Best-effort heads-up, fired at most once.
-        self._warned_self_interrupt = False
+        # hid.type method="paste": the clipboard (made on first use; None
+        # where paste is not implemented) and when the last Ctrl+V went out.
+        self._clipboard: Any = None
+        self._clipboard_made = False
+        self._last_paste_at: Optional[float] = None
         # release-on-idle: monotonic timestamp of last tool call. Init to now()
         # so server doesn't immediately release on startup before any call.
         self._last_used_at: float = time.monotonic()
@@ -895,8 +929,8 @@ class ClawTouchMcpServer:
             logger.info("starting in MOCK mode — hardware is not touched")
             return
         # Collect candidate ports: explicit --port first, then auto-detected.
-        # Try-list lets us survive coexistence with another process (e.g.
-        # ClawTouch on the same machine) that already holds one of the boards.
+        # Try-list lets us survive coexistence with another process (another
+        # MCP client) that already holds one of the boards.
         candidates: list[str] = []
         if self.config.port:
             candidates.append(self.config.port)
@@ -948,6 +982,19 @@ class ClawTouchMcpServer:
                 pass
             self._idle_task = None
         if self.bridge is not None:
+            if ((self._buttons_held or self._keys_held)
+                    and not isinstance(self.bridge, UnavailableBridge)):
+                # Left down, they would stay down on the board after this
+                # process is gone. Not waited for without end: a board that
+                # takes nothing in would keep this process from ending.
+                try:
+                    released = await asyncio.wait_for(
+                        self._release_everything(), EXIT_RELEASE_TIMEOUT_S)
+                except Exception:  # a timeout included
+                    released = False
+                if not released:
+                    logger.warning("on exit, held buttons or keys may still "
+                                   "be down on the board")
             await self.bridge.close()
 
     # ── Release-on-idle ──
@@ -1002,6 +1049,10 @@ class ClawTouchMcpServer:
                     # _last_used_at on the way out so we won't fire
                     # right after either.
                     if self._inflight_handlers > 0:
+                        continue
+                    # Nor with a button or key held: closing the port leaves
+                    # it down on the board, for whoever opens the port next.
+                    if self._buttons_held or self._keys_held:
                         continue
                     await self._idle_release_now()
                     return  # release 后 bridge 是 UnavailableBridge, 退出
@@ -1131,59 +1182,36 @@ class ClawTouchMcpServer:
         self.tools[tool.name] = tool
 
     def _register_tools(self) -> None:
+        button = {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}
+        modifiers = {
+            "type": "array", "default": [],
+            "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "gui", "win", "cmd"]},
+        }
+        glide = {
+            "type": "integer", "default": 0, "minimum": 0, "maximum": MAX_MOVE_MS,
+            "description": "Glide there over this many ms; 0 jumps.",
+        }
         self._register(Tool(
             name="hid.click",
-            description=(
-                HID_PREFIX +
-                "Click mouse. Default semantics: (x, y) is an ABSOLUTE "
-                "screen coordinate — the server queries the OS for the "
-                "current cursor position (Win32 GetCursorPos / macOS "
-                "CGEventGetLocation / Linux/X11 XQueryPointer via ctypes) "
-                "and emits a relative move so the firmware (which is a "
-                "USB Boot Mouse and only supports relative deltas) lands "
-                "at the target. Pass relative=true to skip the OS query "
-                "and send (x, y) directly as a pixel delta. On Wayland "
-                "and on hosts where the OS cursor query fails, absolute "
-                "mode returns an error and the caller must use "
-                "relative=true.\n\n"
-                "Absolute mode runs a closed-loop converge (query → "
-                "delta → settle, up to 10 iterations, ≤5 px tolerance) "
-                "to absorb OS pointer-ballistics non-linearity (macOS "
-                "scales single HID deltas ~110% in the low-speed "
-                "segment, so a fire-and-forget move overshoots by "
-                "10-90 px). The returned `x`/`y` are the actual "
-                "landing coordinates; `target_x`/`target_y` echo the "
-                "request; `converged: true` means residual ≤5 px. "
-                "The click only fires after the move succeeds — i.e. the "
-                "cursor is confirmed within ≤5 px of target. If convergence "
-                "fails (or the OS cursor query is unavailable), NO click is "
-                "sent and the move result is returned unchanged (`ok: false` "
-                "plus `converged`/`residual_x`/`residual_y`/`hint`); inspect "
-                "those and retry.\n\n"
-                "Optional `move_ms` switches to glide mode: the move "
-                "is broken into ~10 ms HID reports over N ms (linear "
-                "interpolation, then a closed-loop converge pass to "
-                "clean up the final landing). Default 0 = snap mode."
+            description=HID_PREFIX + (
+                "Click at (x, y) in screen coordinates. The pointer is moved "
+                "there, checked against the OS cursor and corrected to within "
+                "5 px: the click only fires after the move succeeds. When it "
+                "does not, or the OS cursor cannot be read (Wayland), nothing "
+                "is clicked and the result says why; otherwise its x/y are "
+                "where the pointer landed. Points outside the screen size (by "
+                "default the primary monitor) are clamped to it. "
+                "relative=true: x/y are a pixel delta, sent without the check."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
-                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                    "button": button,
                     "double": {"type": "boolean", "default": False},
-                    "relative": {"type": "boolean", "default": False,
-                                 "description": "If true, x/y are pixel deltas; absolute mode is skipped."},
-                    "move_ms": {
-                        "type": "integer", "default": 0,
-                        "minimum": 0, "maximum": MAX_MOVE_MS,
-                        "description": (
-                            "Glide mode: break the move into ~10 ms "
-                            "HID reports over N ms (linear interp + "
-                            "post-slide converge). 0 = snap mode "
-                            "(default, instant move)."
-                        ),
-                    },
+                    "relative": {"type": "boolean", "default": False},
+                    "move_ms": glide,
                 },
                 "required": ["x", "y"],
             },
@@ -1191,20 +1219,10 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.move",
-            description=(
-                HID_PREFIX +
-                "Move mouse. Default semantics: (x, y) is an ABSOLUTE "
-                "screen coordinate (see hid.click for how absolute mode "
-                "works under the hood, including the closed-loop "
-                "convergence that absorbs OS pointer-ballistics). Pass "
-                "relative=true to send (x, y) as a pixel delta directly. "
-                "On hosts where the OS cursor query is unavailable, "
-                "absolute mode returns an error.\n\n"
-                "Returns `x`/`y` = actual landing coordinates, "
-                "`target_x`/`target_y` = original request, `converged` "
-                "/ `iters` for the absolute path. Optional `move_ms` "
-                "switches snap mode (default) → glide mode; see "
-                "hid.click for the trade-off."
+            description=HID_PREFIX + (
+                "Move the pointer to (x, y) in screen coordinates, checked and "
+                "corrected as hid.click does; the result's x/y are where it "
+                "landed. relative=true: x/y are a pixel delta."
             ),
             input_schema={
                 "type": "object",
@@ -1212,16 +1230,7 @@ class ClawTouchMcpServer:
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
                     "relative": {"type": "boolean", "default": False},
-                    "move_ms": {
-                        "type": "integer", "default": 0,
-                        "minimum": 0, "maximum": MAX_MOVE_MS,
-                        "description": (
-                            "Glide mode: break the move into ~10 ms "
-                            "HID reports over N ms (linear interp + "
-                            "post-slide converge). 0 = snap mode "
-                            "(default, instant move)."
-                        ),
-                    },
+                    "move_ms": glide,
                 },
                 "required": ["x", "y"],
             },
@@ -1229,33 +1238,17 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.hover",
-            description=(
-                HID_PREFIX +
-                "Move mouse to (x,y) then idle for duration_ms (no click). "
-                "`duration_ms` is the IDLE time AFTER reaching the target; "
-                "`move_ms` (optional) is the time spent on the move ITSELF "
-                "(glide mode). Default move_ms=0 = snap mode (instant "
-                "move), then idles. Absolute mode runs the same "
-                "closed-loop converge as hid.click — see that tool's "
-                "description for landing / convergence semantics."
+            description=HID_PREFIX + (
+                "Move to (x, y) as hid.move does, then wait duration_ms "
+                "without clicking."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
-                    "duration_ms": {"type": "integer", "default": 500, "minimum": 0, "maximum": 10000,
-                                    "description": "Idle time AFTER reaching target."},
-                    "move_ms": {
-                        "type": "integer", "default": 0,
-                        "minimum": 0, "maximum": MAX_MOVE_MS,
-                        "description": (
-                            "Glide mode for the move itself: break "
-                            "into ~10 ms HID reports over N ms (linear "
-                            "interp + post-slide converge). 0 = snap "
-                            "mode (default, instant move)."
-                        ),
-                    },
+                    "duration_ms": {"type": "integer", "default": 500, "minimum": 0, "maximum": 10000},
+                    "move_ms": glide,
                 },
                 "required": ["x", "y"],
             },
@@ -1264,21 +1257,29 @@ class ClawTouchMcpServer:
         self._register(Tool(
             name="hid.type",
             description=HID_PREFIX + (
-                "Type a string as if on a physical keyboard (US layout). Plain "
-                "ASCII only: text containing any other character (Chinese, "
-                "emoji, curly quotes) is refused before anything is typed - "
-                "paste such text via the clipboard instead."
+                "Type text with the US keyboard layout. Newlines and tabs are "
+                "left out: send Enter or Tab with hid.key. The default "
+                "method=\"keys\" types plain ASCII only and refuses other text "
+                "before typing anything. For other text (Chinese, emoji, curly "
+                "quotes), or when an input method such as Pinyin mangles typed "
+                "letters, use method=\"paste\" (Windows only): the text "
+                "replaces what is on the clipboard and the board presses "
+                "Ctrl+V. The field must accept a paste: check a screenshot "
+                "before pressing Enter."
             ),
             input_schema={
                 "type": "object",
-                "properties": {"text": {"type": "string"}},
+                "properties": {
+                    "text": {"type": "string"},
+                    "method": {"type": "string", "enum": ["keys", "paste"], "default": "keys"},
+                },
                 "required": ["text"],
             },
             handler=self._tool_type,
         ))
         self._register(Tool(
             name="hid.scroll",
-            description=HID_PREFIX + "Scroll the mouse wheel. Positive=up, negative=down.",
+            description=HID_PREFIX + "Turn the mouse wheel: positive scrolls up, negative down.",
             input_schema={
                 "type": "object",
                 "properties": {"delta": {"type": "integer"}},
@@ -1288,29 +1289,19 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.key",
-            description=HID_PREFIX + "Press a key or keyboard shortcut.",
+            description=HID_PREFIX + "Press and release a key or shortcut.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "key": {
                         "type": "string",
                         "description": (
-                            "Named key (enter/tab/f1…), a single character, "
-                            "or shortcut shorthand like 'ctrl+c' or 'ctrl+alt+l' "
-                            "— modifiers in the prefix are split out and combined "
-                            "with the modifiers array."
+                            "A named key (enter, tab, f1…), one character, or "
+                            "a shortcut such as 'ctrl+c'. A modifier alone "
+                            "('win', 'shift') presses just that."
                         ),
                     },
-                    "modifiers": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "gui", "win", "cmd"]},
-                        "default": [],
-                        "description": (
-                            "Explicit modifier list. Combined with any modifiers "
-                            "parsed from the key shorthand. Optional when the key "
-                            "field already encodes the modifiers (e.g. 'ctrl+c')."
-                        ),
-                    },
+                    "modifiers": {**modifiers, "description": "Added to any in key."},
                 },
                 "required": ["key"],
             },
@@ -1318,55 +1309,31 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.release_all",
-            description=HID_PREFIX + "Release every held key / mouse button (panic stop).",
+            description=HID_PREFIX + "Release every held key and mouse button.",
             input_schema={"type": "object", "properties": {}},
             handler=self._tool_release_all,
         ))
-        # ── v1.1 additions: independent press/release primitives + composed gestures ──
         self._register(Tool(
             name="hid.mouse_button_down",
-            description=(
-                HID_PREFIX +
-                "Press a mouse button WITHOUT releasing it. Pair with "
-                "hid.mouse_button_up (and hid.move in between) to compose "
-                "a drag, or use hid.drag for a one-call wrapper. Matches "
-                "Anthropic Computer Use's left_mouse_down action."
+            description=HID_PREFIX + (
+                "Press a mouse button and keep it down until "
+                "hid.mouse_button_up. For a whole drag, hid.drag is simpler."
             ),
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
-                },
-            },
+            input_schema={"type": "object", "properties": {"button": button}},
             handler=self._tool_mouse_button_down,
         ))
         self._register(Tool(
             name="hid.mouse_button_up",
-            description=(
-                HID_PREFIX +
-                "Release a previously-pressed mouse button. Idempotent — "
-                "releasing a non-held button is a no-op (no error). "
-                "Matches Anthropic Computer Use's left_mouse_up action."
-            ),
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
-                },
-            },
+            description=HID_PREFIX + "Release a mouse button. One that is not down stays up.",
+            input_schema={"type": "object", "properties": {"button": button}},
             handler=self._tool_mouse_button_up,
         ))
         self._register(Tool(
             name="hid.drag",
-            description=(
-                HID_PREFIX +
-                "Drag from (from_x, from_y) to (to_x, to_y) while holding "
-                "the named button. Internally: absolute move to source → "
-                "mouse_button_down → glided absolute move to destination → "
-                "mouse_button_up. Matches Anthropic Computer Use's "
-                "left_click_drag action. Useful for design / spreadsheet / "
-                "file-manager workflows where 'press → drag → release' is "
-                "the atomic UI gesture."
+            description=HID_PREFIX + (
+                "Drag from (from_x, from_y) to (to_x, to_y): move to the start, "
+                "press the button, glide to the end, release. If the board "
+                "does not confirm the press, the drag stops at the start."
             ),
             input_schema={
                 "type": "object",
@@ -1375,14 +1342,14 @@ class ClawTouchMcpServer:
                     "from_y": {"type": "integer"},
                     "to_x": {"type": "integer"},
                     "to_y": {"type": "integer"},
-                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                    "button": button,
                     "move_ms": {
                         "type": "integer", "default": 300, "minimum": 0, "maximum": MAX_MOVE_MS,
-                        "description": "Duration of the held-button move from source to destination.",
+                        "description": "How long the glide takes; 0 is as fast as it goes.",
                     },
                     "relative": {
                         "type": "boolean", "default": False,
-                        "description": "If true, from_x/y and to_x/y are pixel deltas, not absolute coords.",
+                        "description": "from_x/y is a pixel delta from the pointer, to_x/y one from there.",
                     },
                 },
                 "required": ["from_x", "from_y", "to_x", "to_y"],
@@ -1391,69 +1358,42 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.key_press",
-            description=(
-                HID_PREFIX +
-                "Press a key (or shortcut) WITHOUT releasing. Pair with "
-                "hid.key_release. Useful for 'hold shift while clicking N "
-                "times' multi-select patterns: hid.key_press('shift') → "
-                "several hid.click → hid.key_release('shift'). For a "
-                "fixed-duration hold, prefer hid.hold_key."
+            description=HID_PREFIX + (
+                "Press a key and keep it down until hid.key_release: say, "
+                "shift while clicking several items. hid.type is refused while "
+                "it is down. For a timed hold, use hid.hold_key."
             ),
             input_schema={
                 "type": "object",
-                "properties": {
-                    "key": {"type": "string"},
-                    "modifiers": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "gui", "win", "cmd"]},
-                        "default": [],
-                    },
-                },
+                "properties": {"key": {"type": "string"}, "modifiers": modifiers},
                 "required": ["key"],
             },
             handler=self._tool_key_press,
         ))
         self._register(Tool(
             name="hid.key_release",
-            description=(
-                HID_PREFIX +
-                "Release a previously-pressed key (or shortcut). Idempotent. "
-                "Pass no arguments to release ALL held keys and mouse "
-                "buttons (panic stop, same as hid.release_all)."
+            description=HID_PREFIX + (
+                "Release a key pressed with hid.key_press. With no key it "
+                "releases every held key and mouse button, as hid.release_all."
             ),
             input_schema={
                 "type": "object",
-                "properties": {
-                    "key": {"type": "string", "default": ""},
-                    "modifiers": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "gui", "win", "cmd"]},
-                        "default": [],
-                    },
-                },
+                "properties": {"key": {"type": "string", "default": ""}, "modifiers": modifiers},
             },
             handler=self._tool_key_release,
         ))
         self._register(Tool(
             name="hid.hold_key",
-            description=(
-                HID_PREFIX +
-                "Press a key, wait duration_ms, then release. Matches "
-                "Anthropic Computer Use's hold_key action. Useful for "
-                "scenarios where a single tap is too short — e.g. holding "
-                "an arrow key to scroll a long list, or holding Space to "
-                "pan in a design app."
+            description=HID_PREFIX + (
+                "Press a key, hold it for duration_ms, release it: say, an "
+                "arrow key to scroll a long list."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
                     "duration_ms": {"type": "integer", "default": 500, "minimum": 1, "maximum": 10000},
-                    "modifiers": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "gui", "win", "cmd"]},
-                        "default": [],
-                    },
+                    "modifiers": modifiers,
                 },
                 "required": ["key"],
             },
@@ -1461,49 +1401,23 @@ class ClawTouchMcpServer:
         ))
         self._register(Tool(
             name="hid.batch",
-            description=(
-                HID_PREFIX +
-                "Run a SHORT, PRE-PLANNED sequence of HID actions (max "
-                f"{MAX_BATCH_OPS}) in ONE call, in strict order. This is a "
-                "transport convenience for an action list you ALREADY know "
-                "— e.g. clicking several fixed coordinates a solver has "
-                "computed — collapsing N tool round-trips into one. It is "
-                "NOT an orchestration / control-flow layer: no branching, "
-                "no reading a result mid-sequence, no looping. For "
-                "'act → observe → decide → act' you still issue separate "
-                "calls (an action that depends on an earlier action's "
-                "outcome cannot be pre-planned into a batch).\n\n"
-                "Each op is {type, ...params, delay_ms?}. Types:\n"
-                "  • click / move — (x, y, relative, button, double, "
-                "move_ms); identical absolute closed-loop converge and "
-                "ACK semantics to hid.click / hid.move.\n"
-                "  • button_down / button_up — (button).\n"
-                "  • key — (key, modifiers); same 'ctrl+c' shorthand as "
-                "hid.key.\n"
-                "  • type — (text).\n"
-                "  • scroll — (delta).\n"
-                "`delay_ms` pauses AFTER that op "
-                f"(0–{MAX_BATCH_DELAY_MS} ms). Omit it and click/button ops "
-                f"get a small default gap (~{DEFAULT_CLICK_SETTLE_MS} ms) so "
-                "the OS doesn't merge or drop back-to-back clicks; non-click "
-                "ops default to 0, but a button held during a move to (x, y) "
-                f"goes up ~{DROP_SETTLE_MS} ms after it at the earliest. Set "
-                "delay_ms explicitly (including 0) to override; for a held "
-                "button, on the move.\n\n"
-                "Execution: ops run strictly sequentially. With "
-                "stop_on_error=true (default) the run halts at the first "
-                "op that fails; if any button/key was pressed before the "
-                "stop, release_all fires so nothing stays held. Returns "
-                "{ok (= every op ok), count, failed_index, stopped_early, "
-                "released_all, results:[per-op dicts carrying the same "
-                "fields the standalone tool returns — e.g. converged / "
-                "clicked / chars]}. Held state is NOT auto-released on "
-                "clean completion, so a batch may intentionally leave a "
-                "button/key down for a follow-up call.\n\n"
-                f"Capped at {MAX_BATCH_OPS} ops: this drives real input "
-                "and a batch cannot be interrupted mid-run (stdio is "
-                "serial), so a large blind burst is refused at the "
-                "boundary."
+            description=HID_PREFIX + (
+                f"Run up to {MAX_BATCH_OPS} actions you already know, in order, "
+                "in one call: say, clicks on points a solver worked out. It "
+                "cannot branch or look at a result midway: when a step depends "
+                "on what the screen shows, use separate calls.\n"
+                "Each op is {type, ...arguments, delay_ms?}: click and move "
+                "(as hid.click / hid.move), button_down / button_up (button), "
+                "key (key, modifiers), type (text; ASCII only, no paste), "
+                "scroll (delta). delay_ms is a pause after the op; click and "
+                f"button ops pause ~{DEFAULT_CLICK_SETTLE_MS} ms unless it is "
+                "given.\n"
+                "It stops at the first op that fails, or with stop_on_error "
+                "false goes on unless the board stops answering; after any "
+                "failure it tries to release everything held, at the end. "
+                "Success skips that cleanup. Each click releases its button "
+                "and each shortcut releases its keys. The result has ok, failed_index, "
+                "stopped_early, released_all and each op's own result."
             ),
             input_schema={
                 "type": "object",
@@ -1512,10 +1426,6 @@ class ClawTouchMcpServer:
                         "type": "array",
                         "minItems": 0,
                         "maxItems": MAX_BATCH_OPS,
-                        "description": (
-                            f"Up to {MAX_BATCH_OPS} HID actions, executed "
-                            "in array order."
-                        ),
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1527,47 +1437,22 @@ class ClawTouchMcpServer:
                                 },
                                 "x": {"type": "integer"},
                                 "y": {"type": "integer"},
-                                "button": {"type": "string",
-                                           "enum": ["left", "right", "middle"],
-                                           "default": "left"},
+                                "button": button,
                                 "double": {"type": "boolean", "default": False},
                                 "relative": {"type": "boolean", "default": False},
                                 "move_ms": {"type": "integer", "default": 0,
                                             "minimum": 0, "maximum": MAX_MOVE_MS},
                                 "key": {"type": "string"},
-                                "modifiers": {
-                                    "type": "array",
-                                    "items": {"type": "string",
-                                              "enum": ["ctrl", "shift", "alt",
-                                                       "gui", "win", "cmd"]},
-                                    "default": [],
-                                },
+                                "modifiers": modifiers,
                                 "text": {"type": "string"},
                                 "delta": {"type": "integer"},
-                                "delay_ms": {"type": "integer",
-                                             "minimum": 0,
-                                             "maximum": MAX_BATCH_DELAY_MS,
-                                             "description": (
-                                                 "Pause AFTER this op (ms). "
-                                                 "Omit for a smart default: "
-                                                 f"~{DEFAULT_CLICK_SETTLE_MS} ms "
-                                                 "after click/button ops (so "
-                                                 "back-to-back clicks aren't "
-                                                 "merged/dropped by the OS), 0 "
-                                                 "otherwise. Set explicitly "
-                                                 "(including 0) to override."
-                                             )},
+                                "delay_ms": {"type": "integer", "minimum": 0,
+                                             "maximum": MAX_BATCH_DELAY_MS},
                             },
                             "required": ["type"],
                         },
                     },
-                    "stop_on_error": {
-                        "type": "boolean", "default": True,
-                        "description": (
-                            "Halt at the first failing op (default). "
-                            "false = run every op, recording failures."
-                        ),
-                    },
+                    "stop_on_error": {"type": "boolean", "default": True},
                 },
                 "required": ["ops"],
             },
@@ -1588,10 +1473,9 @@ class ClawTouchMcpServer:
         self._register(Tool(
             name="device.status",
             description=(
-                "Ask the board what it is: firmware version, board name, "
-                "whether it has the absolute pointer and whether this server "
-                "uses it. Connects to the board first if it is not connected. "
-                "Sends no HID report: nothing is pressed or moved."
+                "Ask the board for its firmware version, its name and whether "
+                "it has the absolute pointer (and this server uses it). "
+                "Connects first if needed. Sends no HID report."
             ),
             input_schema={"type": "object", "properties": {}},
             handler=self._tool_device_status,
@@ -1599,25 +1483,12 @@ class ClawTouchMcpServer:
         if self.config.allow_screenshot:
             self._register(Tool(
                 name="hid.screenshot",
-                description=(
-                    HID_PREFIX +
-                    "Take a screenshot (requires --allow-screenshot + mss; "
-                    "Pillow optional via the '[screenshot]' extras for JPEG "
-                    "+ higher-quality Retina downscaling). Returned as MCP "
-                    "image content (vision-token path) so Retina captures "
-                    "don't overflow the tool-result text buffer. Default "
-                    "format is JPEG q80 — pass format='png' for pixel-perfect "
-                    "OCR-style work. Captured at logical-point space on "
-                    "high-DPI displays (auto-downsampled when the physical "
-                    "buffer is noticeably larger than --screen WxH), so "
-                    "hid.click coordinates from the screenshot are 1:1 with "
-                    "click_point space; scale_x / scale_y ~1.0 on Retina. "
-                    "ALWAYS divide screenshot coords by scale_x / scale_y "
-                    "before clicking. The metadata 'backend' field is "
-                    "'pillow' or 'mss-png' — the latter is a no-native-"
-                    "extension fallback auto-selected under hardened-runtime "
-                    "library-validation hosts (PNG only). Capped at 4M "
-                    "output pixels (see raw_size for the original grab)."
+                description=HID_PREFIX + (
+                    "Screenshot of the primary monitor, or of region, as an "
+                    "image with metadata. To "
+                    "click a point seen in the image: screen point = "
+                    "capture_rect[:2] + image point / image_scale. That holds "
+                    "for regions and with max_width too."
                 ),
                 input_schema={
                     "type": "object",
@@ -1626,45 +1497,27 @@ class ClawTouchMcpServer:
                             "type": "array",
                             "items": {"type": "integer"},
                             "minItems": 4, "maxItems": 4,
-                            "description": "[x1,y1,x2,y2] in screenshot pixel coordinates",
-                        },
-                        "format": {
-                            "type": "string",
-                            "enum": ["jpeg", "png"],
                             "description": (
-                                "Encoding format. Default 'jpeg' (q80, "
-                                "smaller payload). 'png' for lossless."
+                                "[x1,y1,x2,y2] in screen coordinates (as "
+                                "hid.click takes them), not image pixels."
                             ),
                         },
+                        "format": {"type": "string", "enum": ["jpeg", "png"]},
                         "max_width": {
                             "type": "integer",
                             "minimum": 64,
-                            "description": (
-                                "Downscale so the returned image is at "
-                                "most this many pixels wide (aspect "
-                                "preserved). Applied after every other "
-                                "resize policy. Use it when a vision "
-                                "model is the consumer: an ultrawide "
-                                "desktop sent whole loses exactly the "
-                                "small-text detail a click depends on."
-                            ),
+                            "description": "Shrink the image to at most this many pixels wide.",
                         },
                         "markers": {
                             "type": "boolean",
                             "description": (
-                                "Stamp two calibration markers (red "
-                                "square, yellow ring, white centre dot) "
-                                "near the top-left and bottom-right "
-                                "corners AFTER resizing, and report "
-                                "their exact centres in `markers`. Ask "
-                                "a vision model for both marker centres "
-                                "alongside your target, then fit "
-                                "reported = scale x actual + offset per "
-                                "axis to undo the model's own "
-                                "unreported internal resize. Works on "
-                                "surfaces with no accessibility tree at "
-                                "all. Note the markers cover the pixels "
-                                "underneath them."
+                                "Stamp two calibration markers near opposite "
+                                "corners and report their exact centres in "
+                                "`markers`. Ask a vision model for both "
+                                "marker centres along with your target, then "
+                                "fit reported = scale x actual + offset per "
+                                "axis to undo the model's own resizing. The "
+                                "markers hide the pixels under them."
                             ),
                         },
                     },
@@ -1674,17 +1527,11 @@ class ClawTouchMcpServer:
             self._register(Tool(
                 name="screen.windows",
                 description=(
-                    "List visible top-level windows with their titles and "
-                    "screen rectangles (requires --allow-screenshot; "
-                    "Windows and macOS only). Use it to pick a `region` "
-                    "for hid.screenshot instead of capturing the whole "
-                    "desktop — cropping to the target window is what "
-                    "keeps a vision model's coordinates usable on large "
-                    "or multi-monitor setups. Rects are in the same "
-                    "coordinate space as hid.click and hid.screenshot's "
-                    "`region`. Gated by the same flag as screenshots: "
-                    "window titles are the same order of disclosure as "
-                    "the pixels showing them."
+                    "List visible windows with their titles and screen "
+                    "rectangles (Windows and macOS). Pass one as "
+                    "hid.screenshot's region to capture that part of the "
+                    "screen (windows on top of it show too), which keeps a "
+                    "vision model's coordinates usable on a large desktop."
                 ),
                 input_schema={
                     "type": "object",
@@ -1692,32 +1539,15 @@ class ClawTouchMcpServer:
                         "title": {
                             "type": "string",
                             "description": (
-                                "Case-insensitive substring; returns only "
-                                "the best match — front-most first, then "
-                                "exact title. That order matters: an "
-                                "untitled window is listed under its "
-                                "application's NAME, so a service strip "
-                                "can match exactly while the window you "
-                                "mean matches only loosely. Where "
-                                "front-most could not be measured, or "
-                                "under include_offscreen (whose order "
-                                "carries no front-most meaning beyond the "
-                                "flagged window), it falls back to the "
-                                "platform's own order."
+                                "Case-insensitive substring; returns only the "
+                                "best match, front-most first, then exact title."
                             ),
                         },
                         "include_offscreen": {
                             "type": "boolean",
                             "description": (
-                                "Include minimized / off-screen windows. "
-                                "They answer 'is this app running' but "
-                                "are not usable as a capture region. "
-                                "Entries carry `minimized` only where it "
-                                "is measured (Windows); on macOS this "
-                                "collector does not ask, so the key is "
-                                "absent rather than guessed, and "
-                                "off-screen there also means 'on another "
-                                "Space'."
+                                "Also list minimized and off-screen windows. "
+                                "They cannot be captured."
                             ),
                         },
                     },
@@ -1726,22 +1556,6 @@ class ClawTouchMcpServer:
             ))
 
     # ── Tool handlers ──
-
-    def _absolute_to_relative(self, target_x: int, target_y: int) -> tuple[int, int] | None:
-        """Translate an absolute target coordinate into a relative
-        delta the firmware can actually execute, by querying the OS
-        cursor position. Returns ``None`` when OS cursor tracking is
-        unavailable on the current platform — callers should surface
-        a clear error and ask the agent to use ``relative=True``.
-
-        See `cursor.py` for the per-OS implementation; the firmware
-        itself is a USB Boot Mouse and can only emit relative deltas.
-        """
-        current = get_cursor_position()
-        if current is None:
-            return None
-        cur_x, cur_y = current
-        return (target_x - cur_x, target_y - cur_y)
 
     def _cursor_unavailable_error(self, target_x: int, target_y: int) -> dict[str, Any]:
         return {
@@ -1895,9 +1709,9 @@ class ClawTouchMcpServer:
              "hint": ...}                        when residual stays > tol;
             {"error": ...}                       when OS cursor query fails.
         """
-        if self._raw_glided is not None:
-            ago = time.perf_counter() - self._raw_glided
-            self._raw_glided = None
+        if self._raw_moved is not None:
+            ago = time.perf_counter() - self._raw_moved
+            self._raw_moved = None
             await self._follows(None, 0, alone=False)  # until it stands still
             if ago < MOVE_LAG_MS / 1000:
                 unseen = MOVE_STUCK_PX  # it may go on, where the OS is busy
@@ -2012,9 +1826,8 @@ class ClawTouchMcpServer:
 
     async def _press(self, button: str) -> bool:
         # Counted as held even when the ACK is missing: the report may still
-        # have gone out, and "held" only ever costs a hop. Only names the
-        # bridge accepts are recorded — anything else raises there before a
-        # report is built.
+        # have gone out. Only names the bridge accepts are recorded — anything
+        # else raises there before a report is built.
         name = self._button_key(button)
         if name in ("left", "right", "middle"):
             self._buttons_held.setdefault(name, float("-inf"))
@@ -2039,9 +1852,13 @@ class ClawTouchMcpServer:
     async def _raw_move(self, dx: int, dy: int) -> bool:
         """One report with the pixels as asked for. It has no target, so a
         button held meanwhile can go up right after it (to fling something)."""
-        if dx or dy:
-            self._rest_from(float("-inf"))
-        return await self.bridge.mouse_move(dx, dy, relative=True)
+        if not (dx or dy):
+            return await self.bridge.mouse_move(dx, dy, relative=True)
+        self._rest_from(float("-inf"))
+        try:
+            return await self.bridge.mouse_move(dx, dy, relative=True)
+        finally:  # a lost ACK does not mean nothing moved
+            self._raw_moved = time.perf_counter()
 
     async def _click(self, button: str, double: bool) -> bool:
         ok = await self.bridge.mouse_click(button=button, double=double)
@@ -2054,7 +1871,25 @@ class ClawTouchMcpServer:
         ok = await self.bridge.release_all()
         if ok:
             self._buttons_held.clear()
+            self._keys_held.clear()
         return ok
+
+    def _held_keys_refusal(self) -> Optional[str]:
+        if not self._keys_held:
+            return None
+        names = ", ".join(sorted(set(self._keys_held.values())))
+        return (f"keys pressed with hid.key_press are still down ({names}), "
+                "and the text would go out with them held. Release them "
+                "with hid.key_release first (with no key it releases "
+                "everything)")
+
+    def _forget_bridge_error(self) -> None:
+        """A bridge diagnostic belongs to the call that caused it: drop the
+        last one before the next call, or it is reported with a failure it
+        had nothing to do with (and a stale timeout stops a batch)."""
+        br = self.bridge
+        if br is not None and hasattr(br, "_last_error_detail"):
+            br._last_error_detail = None
 
     def _abs_area(self, *points: "tuple[int, int]") -> "tuple[int, int] | None":
         """Size of the area absolute-pointer reports reach (the primary
@@ -2120,6 +1955,9 @@ class ClawTouchMcpServer:
             # is left to the relative path, whose death-spiral guard and
             # device_nonresponsive flag already handle a dead device.
             return None if status == "unsupported" else False
+        # It lands after every relative report sent before it, wherever
+        # those took the cursor: none of them is waited for any more.
+        self._raw_moved = None
         if await self._arrives(target_x, target_y):
             return True
         cur = get_cursor_position()
@@ -2484,7 +2322,6 @@ class ClawTouchMcpServer:
                 # that.
                 due = started + i * step_ms / 1000
                 await asyncio.sleep(max(0, due - time.perf_counter()))
-        self._raw_glided = time.perf_counter()
         result: dict[str, Any] = {
             "ok": all_acked,
             "dx": dx, "dy": dy,
@@ -2497,7 +2334,8 @@ class ClawTouchMcpServer:
 
     async def _tool_click(self, **kw) -> dict:
         self.rate.check()
-        relative = bool(kw.get("relative", False))
+        relative = _flag(kw, "relative")
+        double = _flag(kw, "double")
         move_ms = max(0, min(MAX_MOVE_MS, int(kw.get("move_ms") or 0)))
         if relative:
             # Agent wants raw relative move — skip the cursor query. The
@@ -2523,15 +2361,14 @@ class ClawTouchMcpServer:
         # so the agent sees the reason (and so a click ACK can't mask it).
         if self._move_failed(result):
             return result
-        click_ok = await self._click(
-            kw.get("button", "left"), bool(kw.get("double", False)))
+        click_ok = await self._click(kw.get("button", "left"), double)
         result["ok"] = click_ok
         result["clicked"] = click_ok
         return result
 
     async def _tool_move(self, **kw) -> dict:
         self.rate.check()
-        relative = bool(kw.get("relative", False))
+        relative = _flag(kw, "relative")
         move_ms = max(0, min(MAX_MOVE_MS, int(kw.get("move_ms") or 0)))
         if relative:
             x, y = int(kw["x"]), int(kw["y"])
@@ -2575,10 +2412,25 @@ class ClawTouchMcpServer:
 
     async def _tool_type(self, **kw) -> dict:
         self.rate.check()
-        text = str(kw["text"])
+        text = _text_arg(kw, "text")
+        method = kw.get("method")
+        if method is None:              # absent, or null from some clients
+            method = "keys"
+        if method not in ("keys", "paste"):
+            raise ValueError(f'method must be "keys" or "paste", got {method!r}')
         if len(text) > MAX_TYPE_LEN:
             raise ValueError(f"text too long ({len(text)} > {MAX_TYPE_LEN})")
+        if method == "paste":
+            return await self._paste_text(text)
+        return await self._type_keys(text)
+
+    async def _type_keys(self, text: str) -> dict:
+        """hid.type and the batch type op with method="keys": one key per
+        character, ASCII only."""
         check_typeable(text)
+        reason = self._held_keys_refusal()
+        if reason:
+            raise ValueError(f"nothing was typed: {reason}.")
         ok = await self.bridge.type_text(text)
         # Report characters actually sent: type_text strips control bytes
         # (newline/tab/…) by default, so the wire count can be lower than
@@ -2586,6 +2438,130 @@ class ClawTouchMcpServer:
         # chars" when some were silently dropped (e.g. a lone "\n").
         sent = sum(1 for ch in text if not (ch < " " or ch == "\x7f"))
         return {"ok": ok, "chars": sent, **self._typed_before_failure(ok)}
+
+    def _paste_board(self) -> Any:
+        if not self._clipboard_made:
+            self._clipboard = _clipboard.backend(mock=self.config.mock)
+            self._clipboard_made = True
+        return self._clipboard
+
+    async def _paste_text(self, text: str) -> dict:
+        """hid.type with method="paste": put the text on the clipboard and
+        have the board press Ctrl+V.
+
+        A refusal before the write leaves the clipboard as it was. After the
+        write the result says what the clipboard holds ("clipboard":
+        "replaced" while it still holds the text, "unknown" once another
+        program may have changed it). Whenever the field may hold something
+        other than the text (the Ctrl+V was not acknowledged, or the
+        clipboard changed around it), a "warning" says to look before
+        retrying or pressing Enter. The text never goes into an error or the
+        log. A cancelled call may leave the clipboard written without a
+        result; the stdio server does not cancel a running call."""
+        if _clipboard.has_lone_surrogate(text):
+            raise ValueError(
+                "nothing was typed: the text is not valid Unicode (it has an "
+                "unpaired surrogate)"
+            )
+        cleaned = _clipboard.strip_for_paste(text)
+        if not cleaned:
+            return {"ok": True, "chars": 0, "method": "paste", "clipboard": "unchanged"}
+        board = self._paste_board()
+        if board is None:
+            raise ValueError(
+                'nothing was typed: method="paste" is only implemented on '
+                "Windows so far. Put the text on the clipboard yourself "
+                "(pbcopy / wl-copy / xclip) and send hid.key cmd+v (macOS) or "
+                "ctrl+v."
+            )
+        untouched = "nothing was typed and the clipboard was not touched"
+        reason = self._held_keys_refusal() or board.blocker()
+        if reason:
+            raise ValueError(f"{untouched}: {reason}.")
+        if self._last_paste_at is not None:
+            wait = PASTE_GAP_S - (time.monotonic() - self._last_paste_at)
+            if wait > 0:
+                await asyncio.sleep(wait)
+        # PING sends no HID report. With no board answering, the clipboard
+        # must not be replaced for a paste that cannot happen.
+        if not await self.bridge.ping():
+            raise ValueError(f"{untouched}: the board did not answer.")
+        reason = board.blocker()        # the wait and the ping took time
+        if reason:
+            raise ValueError(f"{untouched}: {reason}.")
+
+        def failed(state: str, why: str) -> dict:
+            return {"ok": False, "chars": 0, "method": "paste",
+                    "clipboard": state, "error": f"nothing was pasted: {why}"}
+
+        def look(doubts: list[str], retry: bool) -> str:
+            then = "retrying or pressing Enter" if retry else "pressing Enter"
+            return "; ".join(doubts) + f": check it on a screenshot before {then}"
+
+        n = len(cleaned)
+        key_sent = False
+        try:
+            try:
+                seq = await asyncio.to_thread(board.write, cleaned)
+            except _clipboard.ClipboardError as e:
+                return failed(e.state, str(e))
+
+            def now() -> str:
+                return "replaced" if board.sequence() == seq else "unknown"
+
+            if not await asyncio.to_thread(board.holds, cleaned, seq):
+                return failed("unknown", "the text could not be confirmed on "
+                                         "the clipboard (another program "
+                                         "changed it or kept it open)")
+            reason = board.blocker()
+            if reason:
+                return failed(now(), reason)
+            if board.sequence() != seq:         # last look before the key
+                return failed("unknown", "another program changed the clipboard")
+            key_sent = True
+            error = None
+            try:
+                ok = await self.bridge.key_combo(PASTE_MODIFIERS, "v")
+            except Exception as e:
+                ok, error = False, f"{type(e).__name__}: {e}"
+            finally:
+                self._last_paste_at = time.monotonic()
+            logger.debug("hid.type paste: %d characters", n)
+            await asyncio.sleep(PASTE_SETTLE_S)
+            out: dict[str, Any] = {"ok": ok, "chars": n if ok else 0,
+                                   "method": "paste", "clipboard": now()}
+            doubts = []
+            if not ok:
+                out["unconfirmed_chars"] = n
+                if error:
+                    out["error"] = f"the Ctrl+V failed: {error}"
+                doubts.append("the board did not confirm the Ctrl+V, so the "
+                              "text may or may not be in the field")
+            if out["clipboard"] == "unknown":
+                doubts.append("another program changed the clipboard around "
+                              "the paste, so the field may hold something else")
+            if doubts:
+                out["warning"] = look(doubts, retry=not ok)
+            return out
+        except Exception as e:
+            # A fault none of the steps expects (Win32, a thread). Its message
+            # is left out: nothing here should hold the text, but nothing
+            # proves that either.
+            logger.warning("hid.type paste stopped by %s", type(e).__name__)
+            out = {"ok": False, "chars": 0, "method": "paste", "clipboard": "unknown"}
+            if key_sent:
+                out["unconfirmed_chars"] = n
+                out["error"] = (
+                    f"an internal error ({type(e).__name__}) came after the "
+                    "Ctrl+V was sent"
+                )
+                out["warning"] = look(["the text may or may not be in the field"], retry=True)
+            else:
+                out["error"] = (
+                    f"nothing was pasted: an internal error ({type(e).__name__}) "
+                    "stopped the paste before Ctrl+V"
+                )
+            return out
 
     def _typed_before_failure(self, ok: bool) -> dict:
         """After a failed type_text, replace the requested count with what
@@ -2612,26 +2588,6 @@ class ClawTouchMcpServer:
         ok = await self.bridge.mouse_scroll(delta)
         return {"ok": ok, "delta": delta}
 
-    def _maybe_warn_self_interrupt(self, modifiers: list[str], key: str) -> None:
-        """One-shot stderr heads-up the first time a quit/close combo is
-        sent (see _is_self_interrupt_combo). Warn-only: the keystroke still
-        goes out — closing the frontmost window on purpose is legitimate
-        (for one, when the agent runs on another machine)."""
-        if self._warned_self_interrupt or not _is_self_interrupt_combo(modifiers, key):
-            return
-        self._warned_self_interrupt = True
-        combo = "+".join([*modifiers, key]) if modifiers else key
-        logger.warning(
-            "sent a quit/close combo (%s). USB HID has no app targeting — "
-            "keystrokes hit whatever window is frontmost. If your agent "
-            "(Claude Code / Cursor / ...) runs on this machine and is "
-            "focused, this can quit the agent itself mid-task. Mitigate: "
-            "hid.click the target window first, so it and not the agent is "
-            "frontmost. See INTEGRATIONS.md 'known footgun: "
-            "self-interrupt'. (shown once per session)",
-            combo,
-        )
-
     def _split_key_shorthand(
         self, key_str: str, modifiers_arg: list[str] | None,
     ) -> tuple[list[str], str]:
@@ -2654,9 +2610,18 @@ class ClawTouchMcpServer:
         modifiers, key_str = self._split_key_shorthand(
             str(kw["key"]), kw.get("modifiers"),
         )
-        self._maybe_warn_self_interrupt(modifiers, key_str)
-        ok = await self.bridge.key_combo(modifiers, key_str)
+        ok = await self._key_combo(modifiers, key_str)
         return {"ok": ok}
+
+    async def _key_combo(self, modifiers: list[str], key: str) -> bool:
+        """KEY_COMBO: the firmware presses the keys and lets go of them,
+        also of one already held with hid.key_press, which is up after it."""
+        keys = _keys_of(key, modifiers)
+        ok = await self.bridge.key_combo(modifiers, key)
+        if ok:
+            for code in keys:
+                self._keys_held.pop(code, None)
+        return ok
 
     async def _tool_release_all(self, **_kw) -> dict:
         ok = await self._release_everything()
@@ -2671,7 +2636,8 @@ class ClawTouchMcpServer:
         return {"ok": ok, "button": button, "state": "down"}
 
     async def _tool_mouse_button_up(self, **kw) -> dict:
-        self.rate.check()
+        # Not rate-limited, like hid.release_all: letting go is never the
+        # flood the limit is there for.
         button = str(kw.get("button", "left"))
         ok = await self._release(button)
         return {"ok": ok, "button": button, "state": "up"}
@@ -2685,13 +2651,19 @@ class ClawTouchMcpServer:
         position is worse than not dragging at all. Once the button is
         down, the press / drag / release ACKs are AND-ed into the final
         ``ok``, and the release runs in ``finally`` so a mid-drag exception
-        can't leave the button stuck. A successful release never *upgrades*
-        a failed drag back to ``ok: True``.
+        can't leave the button stuck. A press that is not ACKed ends the
+        drag there (``"stage": "press"``), released, without moving. A
+        successful release never *upgrades* a failed drag back to
+        ``ok: True``.
         """
         self.rate.check()
         button = str(kw.get("button", "left"))
-        move_ms = max(0, min(MAX_MOVE_MS, int(kw.get("move_ms") or 300)))
-        relative = bool(kw.get("relative", False))
+        # 300 only when absent. 0 still glides, as fast as it goes: a drag
+        # needs a few mouse events (see _abs_hop), and a short one would
+        # otherwise be within the converge tolerance and not move at all.
+        raw_ms = kw.get("move_ms")
+        move_ms = max(1, min(MAX_MOVE_MS, int(300 if raw_ms is None else raw_ms)))
+        relative = _flag(kw, "relative")
         from_x, from_y = int(kw["from_x"]), int(kw["from_y"])
         to_x, to_y = int(kw["to_x"]), int(kw["to_y"])
 
@@ -2726,41 +2698,30 @@ class ClawTouchMcpServer:
                 "from_target_y": from_y,
                 "from_converged": moved.get("converged"),
             }
+            if moved.get("clamped"):
+                src_info["from_clamped"] = True
+                src_info["hint"] = moved.get("hint")
 
-        # Step 2: press the button.
-        down_ok = await self._press(button)
-
-        # Step 3: glided move to destination — with try/finally so a
-        # mid-drag exception still releases the button (button-stuck
-        # would be a worse user experience than the partial drag).
+        # Steps 2-4: press, glide, release, with the press inside the
+        # try/finally: a press that raised may still have gone out, and a
+        # stuck button is worse than a partial drag. A press that was not
+        # acknowledged does not glide: the button may not be down.
         dest_info: dict[str, Any] = {}
-        dest_ok = True
+        dest_ok = False
+        down_ok = False
         try:
-            if relative:
-                if move_ms > 0:
-                    dest_info = await self._stepped_relative_move(to_x, to_y, move_ms)
-                else:
-                    m_ok = await self._raw_move(to_x, to_y)
-                    dest_info = {"to_x": to_x, "to_y": to_y, "relative": True, "ok": m_ok}
+            down_ok = await self._press(button)
+            if down_ok:
+                dest_info = await self._drag_glide(to_x, to_y, relative, move_ms)
+                dest_ok = not self._move_failed(dest_info)
             else:
-                if move_ms > 0:
-                    moved = await self._stepped_move_to_absolute(to_x, to_y, move_ms)
-                else:
-                    moved = await self._move_to_absolute(to_x, to_y)
-                if self._move_failed(moved):
-                    dest_info = moved
-                else:
-                    dest_info = {
-                        "to_x": moved.get("x", to_x),
-                        "to_y": moved.get("y", to_y),
-                        "to_target_x": to_x,
-                        "to_target_y": to_y,
-                        "to_converged": moved.get("converged"),
-                    }
-            dest_ok = not self._move_failed(dest_info)
+                dest_info = {"stage": "press", "hint": (
+                    "drag stopped at the start point: the button press was "
+                    "not ACKed (it may still have gone through), so the "
+                    "pointer did not go on to the end point")}
         finally:
-            # Step 4: release. Idempotent on the firmware side — safe to
-            # call even if step 3 raised before any movement.
+            # Release. Idempotent on the firmware side — safe to call even
+            # if the press failed or raised.
             up_ok = await self._release(button)
 
         # Combine all sub-call ACKs. ``ok`` is set LAST so a stray ``ok``
@@ -2777,24 +2738,54 @@ class ClawTouchMcpServer:
         out["ok"] = bool(down_ok) and bool(dest_ok) and bool(up_ok)
         return out
 
+    async def _drag_glide(self, to_x: int, to_y: int, relative: bool,
+                          move_ms: int) -> dict:
+        """The held-button move of a drag, as its result reports it."""
+        if relative:
+            return await self._stepped_relative_move(to_x, to_y, move_ms)
+        moved = await self._stepped_move_to_absolute(to_x, to_y, move_ms)
+        if self._move_failed(moved):
+            return moved
+        info: dict[str, Any] = {
+            "to_x": moved.get("x", to_x),
+            "to_y": moved.get("y", to_y),
+            "to_target_x": to_x,
+            "to_target_y": to_y,
+            "to_converged": moved.get("converged"),
+        }
+        if moved.get("clamped"):
+            info["to_clamped"] = True
+            info["hint"] = moved.get("hint")
+        return info
+
     async def _tool_key_press(self, **kw) -> dict:
         self.rate.check()
         key = str(kw["key"])
         modifiers = [m.lower() for m in (kw.get("modifiers") or [])]
-        self._maybe_warn_self_interrupt(modifiers, key)
+        keys = _keys_of(key, modifiers)
+        # Counted as held even when the ACK is missing: the report may still
+        # have gone out.
+        self._keys_held.update(keys)
         ok = await self.bridge.key_press(key, modifiers)
         return {"ok": ok, "key": key, "modifiers": modifiers, "state": "down"}
 
     async def _tool_key_release(self, **kw) -> dict:
-        self.rate.check()
+        # Not rate-limited either (see _tool_mouse_button_up).
         key = str(kw.get("key") or "")
         modifiers = [m.lower() for m in (kw.get("modifiers") or [])]
+        keys = _keys_of(key, modifiers) if key else {}
         ok = await self.bridge.key_release(key, modifiers)
         if ok and not key:
             # An empty key sends KEY_RELEASE(0, 0) whatever the modifiers say
             # (bridge.key_release): the panic stop, which releases mouse
             # buttons too.
             self._buttons_held.clear()
+            self._keys_held.clear()
+        elif ok:
+            # The firmware lifts what the release names, so a key pressed
+            # with Ctrl and released alone leaves Ctrl down.
+            for code in keys:
+                self._keys_held.pop(code, None)
         return {"ok": ok, "key": key or "<all>", "modifiers": modifiers, "state": "up"}
 
     async def _tool_hold_key(self, **kw) -> dict:
@@ -2810,13 +2801,20 @@ class ClawTouchMcpServer:
         key = str(kw["key"])
         duration_ms = max(1, min(10_000, int(kw.get("duration_ms", 500))))
         modifiers = [m.lower() for m in (kw.get("modifiers") or [])]
-        self._maybe_warn_self_interrupt(modifiers, key)
-        press_ok = await self.bridge.key_press(key, modifiers)
+        keys = _keys_of(key, modifiers)
+        press_ok = False
         release_ok = False
         try:
-            await asyncio.sleep(duration_ms / 1000.0)
+            press_ok = await self.bridge.key_press(key, modifiers)
+            if press_ok:  # else let go at once: the hold has failed anyway
+                await asyncio.sleep(duration_ms / 1000.0)
         finally:
+            # Held until the release is acknowledged.
+            self._keys_held.update(keys)
             release_ok = await self.bridge.key_release(key, modifiers)
+            if release_ok:
+                for code in keys:
+                    self._keys_held.pop(code, None)
         return {
             "ok": bool(press_ok) and bool(release_ok),
             "key": key,
@@ -2886,7 +2884,8 @@ class ClawTouchMcpServer:
         move_ms = max(0, min(MAX_MOVE_MS, int(op.get("move_ms") or 0)))
 
         if t in ("move", "click"):
-            relative = bool(op.get("relative", False))
+            relative = _flag(op, "relative")
+            double = _flag(op, "double") if t == "click" else False
             if relative:
                 dx, dy = int(op["x"]), int(op["y"])
                 if move_ms > 0:
@@ -2910,8 +2909,7 @@ class ClawTouchMcpServer:
                     # Positioning failed — do NOT click somewhere we never
                     # confirmed reaching; surface the move failure.
                     return {**base, **r, "ok": False}
-                click_ok = await self._click(
-                    str(op.get("button", "left")), bool(op.get("double", False)))
+                click_ok = await self._click(str(op.get("button", "left")), double)
                 r["clicked"] = click_ok
                 r["ok"] = click_ok
             return {**base, **r}
@@ -2930,18 +2928,19 @@ class ClawTouchMcpServer:
             modifiers, key_str = self._split_key_shorthand(
                 str(op["key"]), op.get("modifiers"),
             )
-            self._maybe_warn_self_interrupt(modifiers, key_str)
-            ok = await self.bridge.key_combo(modifiers, key_str)
+            ok = await self._key_combo(modifiers, key_str)
             return {**base, "ok": ok}
 
         if t == "type":
-            text = str(op["text"])
+            text = _text_arg(op, "text")
+            if op.get("method") not in (None, "keys"):
+                raise ValueError(
+                    'a batch type op takes only method="keys"; paste with '
+                    "hid.type outside a batch"
+                )
             if len(text) > MAX_TYPE_LEN:
                 raise ValueError(f"text too long ({len(text)} > {MAX_TYPE_LEN})")
-            check_typeable(text)
-            ok = await self.bridge.type_text(text)
-            sent = sum(1 for ch in text if not (ch < " " or ch == "\x7f"))
-            return {**base, "ok": ok, "chars": sent, **self._typed_before_failure(ok)}
+            return {**base, **(await self._type_keys(text))}
 
         if t == "scroll":
             delta = int(op["delta"])
@@ -2979,11 +2978,20 @@ class ClawTouchMcpServer:
             raise ValueError(
                 f"hid.batch accepts at most {MAX_BATCH_OPS} ops, got {len(ops)}"
             )
-        stop_on_error = bool(kw.get("stop_on_error", True))
+        # A paste is refused for the whole batch, before any op runs: a batch
+        # goes straight on to its next op (often Enter) and nobody checks what
+        # was pasted first.
+        if any(isinstance(op, dict) and op.get("type") == "type"
+               and op.get("method") == "paste" for op in ops):
+            raise ValueError(
+                'nothing was done: method="paste" is not available inside '
+                'hid.batch. Call hid.type with method="paste", check a '
+                "screenshot, then send the rest"
+            )
+        stop_on_error = _flag(kw, "stop_on_error", True)
         results: list[dict] = []
         failed_index: Optional[int] = None
         stopped_early = False
-        pressed_something = False               # any button_down issued?
         released = False
         cleanup_attempted = False
         cleanup_error: Optional[str] = None
@@ -3000,14 +3008,7 @@ class ClawTouchMcpServer:
                         stopped_early = True
                         break
                     continue
-                # Only button_down leaves HELD state needing cleanup. The
-                # `key` op uses key_combo (atomic press+release — no held
-                # key), and the held key_press primitive is intentionally
-                # NOT exposed in batch; button_up needs no marking either.
-                # Marking `key` here would fire a needless release_all and
-                # mis-report released_all=True on an abnormal stop.
-                if op.get("type") == "button_down":
-                    pressed_something = True
+                self._forget_bridge_error()
                 try:
                     r = await self._run_batch_op(i, op)       # ④ per-op try/except
                 except Exception as e:
@@ -3057,7 +3058,9 @@ class ClawTouchMcpServer:
                     self._rest_from(float("-inf"))  # nor wait in _release
                 if settle and (explicit or i < len(ops) - 1):
                     await asyncio.sleep(settle / 1000.0)
-        except asyncio.CancelledError:
+        except BaseException:
+            # Cancelled, or something no op catches (an infinite delay_ms,
+            # say): an abnormal end, with the cleanup below.
             stopped_early = True
             raise
         finally:
@@ -3071,7 +3074,11 @@ class ClawTouchMcpServer:
             # failed_index arm, a continue-on-error batch whose button_up
             # failed returned ok:False yet left the button stuck with no
             # cleanup and no signal.
-            if pressed_something and (stopped_early or failed_index is not None):
+            # Also what an earlier call left down (a batch that ended with
+            # a button held, hid.key_press): after a failure nobody knows
+            # what that is doing now.
+            held = self._buttons_held or self._keys_held  # _press records first
+            if held and (stopped_early or failed_index is not None):
                 cleanup_attempted = True
                 try:
                     # rate-exempt panic stop. Its ACK decides `released`: a
@@ -3257,7 +3264,7 @@ class ClawTouchMcpServer:
                     "platform": sys.platform}
         try:
             wins = _screen.list_windows(
-                include_offscreen=bool(kw.get("include_offscreen")))
+                include_offscreen=_flag(kw, "include_offscreen"))
         except _screen.WindowInfoUnavailable as exc:
             return {"error": str(exc), "platform": sys.platform}
         title = kw.get("title")
@@ -3291,6 +3298,13 @@ class ClawTouchMcpServer:
             raise ValueError(
                 f"format must be 'jpeg' or 'png', got {fmt!r}"
             )
+        # Checked before the screen is read: a refused call reads nothing.
+        want_markers = _flag(kw, "markers")
+        max_width = kw.get("max_width")
+        if max_width:
+            max_width = int(max_width)
+            if max_width < 64:
+                raise ValueError(f"max_width must be >= 64, got {max_width}")
         notes: list = []
         if self._ss_note:
             notes.append(self._ss_note)
@@ -3311,7 +3325,7 @@ class ClawTouchMcpServer:
         # is meaningful again as a defence against giant region asks.
         MAX_OUTPUT_PIXELS = 4_000_000
         with mss.MSS() as sct:  # `mss.mss()` deprecated in mss 10.x
-            primary = sct.monitors[1]
+            primary = sct.primary_monitor  # not monitors[1], the first listed
             if "region" in kw:
                 if len(kw["region"]) != 4:
                     raise ValueError(
@@ -3379,23 +3393,24 @@ class ClawTouchMcpServer:
             # only means the model throws away the detail *it* chose to
             # discard, and small UI text is the first thing to go. Callers
             # that know the model's comfortable width say so here.
-            max_width = kw.get("max_width")
-            if max_width:
-                max_width = int(max_width)
-                if max_width < 64:
-                    raise ValueError(
-                        f"max_width must be >= 64, got {max_width}")
-                if target_w > max_width:
-                    ratio = max_width / target_w
-                    target_w = max_width
-                    target_h = max(1, int(round(target_h * ratio)))
+            if max_width and target_w > max_width:
+                ratio = max_width / target_w
+                target_w = max_width
+                target_h = max(1, int(round(target_h * ratio)))
 
-            want_markers = bool(kw.get("markers"))
             markers: list = []
 
             if backend == "pillow":
                 Image = self._ss_image
-                img = Image.frombytes("RGB", (raw_w, raw_h), shot.rgb)
+                bgra = getattr(shot, "bgra", None)
+                if bgra is not None:
+                    # Pillow drops the padding byte and swaps the channels
+                    # in C: half the time of mss's Python RGB conversion
+                    # (93 -> 43 ms at 5120x1440), same pixels.
+                    img = Image.frombytes(
+                        "RGB", (raw_w, raw_h), bgra, "raw", "BGRX")
+                else:
+                    img = Image.frombytes("RGB", (raw_w, raw_h), shot.rgb)
                 if (target_w, target_h) != (raw_w, raw_h):
                     img = img.resize((target_w, target_h), Image.LANCZOS)
                 if want_markers:
@@ -3412,16 +3427,24 @@ class ClawTouchMcpServer:
                     img.save(buf, format="JPEG", quality=80, optimize=True)
                     mime = "image/jpeg"
                 else:
-                    img.save(buf, format="PNG", optimize=True)
+                    # No optimize: four times the time for the same size on
+                    # screen content (123 vs 30 ms at 2560x720).
+                    img.save(buf, format="PNG")
                     mime = "image/png"
                 image_bytes = buf.getvalue()
                 out_w, out_h = target_w, target_h
+                sample_w, sample_h = out_w, out_h
             else:  # mss-png — no native extension; library-validation safe
                 # Pure-Python integer-stride decimation to (≈) target, then
                 # mss's pure-Python zlib PNG encoder. Can't do fractional DPI
                 # or JPEG, but loads where Pillow's _imaging is blocked.
                 out_w, out_h, rgb = _decimate_rgb(
                     shot.rgb, raw_w, raw_h, target_w, target_h)
+                # Image pixel i is raw pixel i * step: the image spans
+                # raw / step pixels of screen, a little more than out_w
+                # where raw is not a multiple of step.
+                step = _decimation_factor(raw_w, raw_h, target_w, target_h)
+                sample_w, sample_h = raw_w / step, raw_h / step
                 if want_markers:
                     rgb, markers = _screen.draw_markers(rgb, out_w, out_h)
                 image_bytes = mss.tools.to_png(rgb, (out_w, out_h))
@@ -3437,8 +3460,8 @@ class ClawTouchMcpServer:
             scale_y = 1.0
             if (self.config.screen_w and self.config.screen_h
                     and not kw.get("region")):
-                scale_x = out_w / self.config.screen_w
-                scale_y = out_h / self.config.screen_h
+                scale_x = sample_w / self.config.screen_w
+                scale_y = sample_h / self.config.screen_h
 
             # What the captured rectangle was, in the SAME coordinate
             # space hid.click takes — so a caller holding a point in this
@@ -3453,14 +3476,16 @@ class ClawTouchMcpServer:
             cap_h = monitor["height"]
             capture_rect = [cap_left, cap_top, cap_left + cap_w,
                             cap_top + cap_h]
-            image_scale = [round(out_w / cap_w, 6),
-                           round(out_h / cap_h, 6)]
+            # 8 decimals: with 4, one image pixel of a 96 px wide shot of
+            # 2560 px came back 2 px off; with 6, of 10000 px, 1 px.
+            image_scale = [round(sample_w / cap_w, 8),
+                           round(sample_h / cap_h, 8)]
 
         metadata = {
             "width": out_w,
             "height": out_h,
-            "scale_x": round(scale_x, 4),
-            "scale_y": round(scale_y, 4),
+            "scale_x": round(scale_x, 8),
+            "scale_y": round(scale_y, 8),
             "capture_rect": capture_rect,
             "image_scale": image_scale,
             "format": fmt,
@@ -3527,7 +3552,6 @@ class ClawTouchMcpServer:
             if method == "initialize":
                 result = self._on_initialize(params)
             elif method == "notifications/initialized":
-                self._initialized = True
                 return None
             elif method == "ping":
                 result = {}
@@ -3565,7 +3589,8 @@ class ClawTouchMcpServer:
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "instructions": (
                 "ClawTouch MCP exposes physical USB HID keyboard and mouse "
-                "input to the host machine via a Raspberry Pi Pico 2 board. "
+                "input to the host machine via a Raspberry Pi Pico 2 or "
+                "ESP32-S3 board. "
                 "Prefer hid.* tools when (1) no API or automation path "
                 "exists for the target application (e.g. legacy desktop "
                 "software with no scripting interface, GUI-only workflows), "
@@ -3625,6 +3650,7 @@ class ClawTouchMcpServer:
         # every ValueError / RuntimeError bubbled to dispatch's
         # `except Exception` and became a JSON-RPC -32000, hiding the
         # actual cause from compliant clients (Claude Desktop, Cline).
+        self._forget_bridge_error()
         self._inflight_handlers += 1
         try:
             try:
@@ -3717,7 +3743,7 @@ def _error_response(jid: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": jid, "error": {"code": code, "message": message}}
 
 
-# ═══════════════════ stdio framing ═══════════════════
+# ═══════════════════ stdio ═══════════════════
 #
 # Windows ProactorEventLoop + asyncio.connect_read_pipe(sys.stdin) hits
 # OSError [WinError 6] because CreateIoCompletionPort refuses anonymous
@@ -3730,107 +3756,29 @@ async def _read_line() -> bytes:
     return await asyncio.to_thread(sys.stdin.buffer.readline)
 
 
-async def _read_exact(n: int) -> bytes:
-    """Read exactly n bytes, looping until satisfied or EOF."""
-    def _read_blocking() -> bytes:
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = sys.stdin.buffer.read(n - len(buf))
-            if not chunk:
-                break
-            buf.extend(chunk)
-        return bytes(buf)
-    return await asyncio.to_thread(_read_blocking)
-
-
-def _write_message(writer: io.TextIOBase, msg: dict, *, framed: bool) -> None:
-    data = json.dumps(msg, ensure_ascii=False)
-    if framed:
-        body = data.encode("utf-8")
-        writer.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii"))  # type: ignore[attr-defined]
-        writer.buffer.write(body)  # type: ignore[attr-defined]
-    else:
-        # Line-delimited (newline) mode. Write UTF-8 *bytes* via .buffer,
-        # the same as the framed branch — NOT text via the locale-encoded
-        # TextIOWrapper. On a non-UTF-8 console code page (cp936 / GBK on
-        # Chinese Windows, where sys.stdout.encoding defaults to 'gbk' for
-        # a piped stdout) `writer.write(data)` re-encodes any non-ASCII in
-        # the JSON to GBK — a single em-dash in a tool description is
-        # enough — and a UTF-8 MCP client then fails to decode the frame.
-        # JSON-RPC over stdio is UTF-8 by spec regardless of host locale.
-        writer.buffer.write((data + "\n").encode("utf-8"))  # type: ignore[attr-defined]
+def _write_message(writer: io.TextIOBase, msg: dict) -> None:
+    try:
+        body = json.dumps(msg, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate (a "\ud800" escape in the request, echoed in its
+        # id) has no UTF-8 form; written as an escape it reads back the same.
+        body = json.dumps(msg, ensure_ascii=True).encode("ascii")
+    # UTF-8 *bytes* via .buffer, NOT text via the locale-encoded
+    # TextIOWrapper. On a non-UTF-8 console code page (cp936 / GBK on
+    # Chinese Windows, where sys.stdout.encoding defaults to 'gbk' for a
+    # piped stdout) `writer.write(data)` re-encodes any non-ASCII in the
+    # JSON to GBK — a single em-dash in a tool description is enough — and
+    # a UTF-8 MCP client then fails to decode the line. JSON-RPC over stdio
+    # is UTF-8 by spec regardless of host locale.
+    writer.buffer.write(body + b"\n")  # type: ignore[attr-defined]
     writer.flush()
 
 
-async def _read_framed(length: int) -> dict:
-    # Reject obviously bogus lengths before allocating. Negative is
-    # nonsense, zero would never carry a JSON-RPC payload, and anything
-    # over MAX_FRAME_LEN is either a runaway client or a tampered header.
-    # ValueError propagates up to run_stdio's parse-error handler and
-    # becomes a JSON-RPC -32700, keeping the session alive.
-    if length <= 0:
-        raise ValueError(f"invalid Content-Length: {length}")
-    if length > MAX_FRAME_LEN:
-        raise ValueError(
-            f"Content-Length {length} exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN}B)"
-        )
-    body = await _read_exact(length)
-    # _read_exact returns a SHORT buffer on EOF (its loop breaks when the
-    # stream closes mid-frame). Without this check a truncated body whose
-    # prefix is coincidentally complete valid JSON would be processed as a
-    # whole message. Treat a short read as a parse error — ValueError lands
-    # in run_stdio's `except (json.JSONDecodeError, ValueError)` → -32700,
-    # session stays alive (consistent with the length guards above).
-    if len(body) != length:
-        raise ValueError(f"short frame: got {len(body)} of {length} bytes")
-    return json.loads(body)
-
-
-async def _read_one(framed: bool) -> Optional[dict]:
-    """Read one message in the established framing. Returns None on EOF."""
-    if framed:
-        # skip blanks, find Content-Length header
-        while True:
-            header = await _read_line()
-            if not header:
-                return None
-            htext = header.decode("utf-8", errors="replace").strip()
-            if htext.lower().startswith("content-length:"):
-                length = int(htext.split(":", 1)[1].strip())
-                # consume header block until blank line
-                while True:
-                    more = await _read_line()
-                    if not more or more in (b"\r\n", b"\n"):
-                        break
-                return await _read_framed(length)
-            # ignore unknown header lines
-    else:
-        while True:
-            line = await _read_line()
-            if not line:
-                return None
-            text = line.decode("utf-8", errors="replace").strip()
-            if text:
-                return json.loads(text)
-
-
-async def _dispatch_and_write(
-    server: ClawTouchMcpServer, msg: dict, framed: bool,
-) -> None:
-    resp = await server.dispatch(msg)
-    if resp is not None:
-        _write_message(sys.stdout, resp, framed=framed)
-
-
 async def run_stdio(server: ClawTouchMcpServer) -> None:
-    """Main loop: read stdin, dispatch, write stdout.
+    """Main loop: read a line from stdin, dispatch it, write the reply.
 
-    A single malformed JSON line used to crash this loop with
-    JSONDecodeError → the whole MCP session died and clients saw the
-    process exit. Per JSON-RPC 2.0 spec, malformed JSON should come
-    back as ``error.code = -32700`` and the connection should remain
-    open. We now catch the parse error per-message, write a -32700
-    response, and continue.
+    A line that is not JSON gets a JSON-RPC parse error (-32700, id null)
+    and the session stays open: the next line may be fine.
     """
     n_hid = sum(1 for n in server.tools if n.startswith("hid."))
     n_device = sum(1 for n in server.tools if n.startswith("device."))
@@ -3839,61 +3787,24 @@ async def run_stdio(server: ClawTouchMcpServer) -> None:
         "%d HID tools + %d device tools + %d screen tools registered; "
         "listening on stdio", n_hid, n_device, n_screen,
     )
-    # Decide framing on first message
-    framed: Optional[bool] = None
     try:
-        while True:
-            if server._stop_event.is_set():
+        while not server._stop_event.is_set():
+            line = await _read_line()
+            if not line:
                 return
-            raw = await _read_line()
-            if not raw:
-                return
-            first = raw.decode("utf-8", errors="replace").strip()
-            if not first:
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:
                 continue
             try:
-                if first.lower().startswith("content-length:"):
-                    framed = True
-                    length = int(first.split(":", 1)[1].strip())
-                    while True:
-                        more = await _read_line()
-                        if not more or more in (b"\r\n", b"\n"):
-                            break
-                    msg = await _read_framed(length)
-                else:
-                    framed = False
-                    msg = json.loads(first)
-            except (json.JSONDecodeError, ValueError) as e:
-                # Per JSON-RPC 2.0: parse error → -32700, id=null
-                # (we have no parsed id to echo). Keep the connection
-                # alive — the next line might be valid.
+                msg = json.loads(text)
+            except ValueError as e:  # JSONDecodeError is one
                 _write_message(
-                    sys.stdout,
-                    _error_response(None, -32700, f"parse error: {e}"),
-                    framed=bool(framed),
+                    sys.stdout, _error_response(None, -32700, f"parse error: {e}"),
                 )
-                framed = None  # framing not yet established; retry next msg
                 continue
-
-            await _dispatch_and_write(server, msg, framed)
-
-            # Subsequent messages use the same framing
-            while not server._stop_event.is_set():
-                try:
-                    msg = await _read_one(framed)
-                except (json.JSONDecodeError, ValueError) as e:
-                    _write_message(
-                        sys.stdout,
-                        _error_response(None, -32700, f"parse error: {e}"),
-                        framed=framed,
-                    )
-                    continue
-                if msg is None:
-                    return
-                await _dispatch_and_write(server, msg, framed)
-            return
-    except asyncio.IncompleteReadError:
-        return
+            resp = await server.dispatch(msg)
+            if resp is not None:
+                _write_message(sys.stdout, resp)
     except Exception:
         logger.exception("stdio loop crashed")
         raise
